@@ -1,0 +1,623 @@
+"""
+Builds a self-contained interactive HTML explorer (`virtual_space_explorer.html`)
+combining the 2D Rest-vs-MI Virtual Cluster Space with the continuous graded
+Target & Crosshair neurofeedback interface, driven by real held-out fNIRS recordings
+from `sposso22/fnirs-datasets` (`mind`).
+"""
+
+import os
+import json
+
+BASE_DIR = os.path.dirname(__file__)
+RES_DIR = os.path.join(BASE_DIR, "results")
+
+with open(os.path.join(RES_DIR, "explorer_trajectories.json"), "r", encoding="utf-8") as f:
+    TRAJ_JSON = f.read()
+
+HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>fNIRS MI-vs-Rest Virtual Space &amp; Crosshair Neurofeedback Explorer</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --border: #1e293b;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --rest: #60a5fa;
+    --mi: #34d399;
+    --warn: #f59e0b;
+    --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 16px 20px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 1.18rem; font-weight: 700; letter-spacing: 0.01em; }
+  header p { font-size: 0.82rem; color: var(--muted); margin-top: 2px; }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+  }
+  .ctrl-group { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+  select, button, input[type="range"] {
+    background: #1e293b;
+    color: var(--text);
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-size: 0.82rem;
+    cursor: pointer;
+  }
+  button.primary { background: #0284c7; border-color: #38bdf8; font-weight: 600; }
+  button.primary:hover { background: #0369a1; }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .card-title { font-size: 0.92rem; font-weight: 600; }
+  .badge {
+    font-size: 0.75rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+    background: #1e293b;
+    border: 1px solid #334155;
+  }
+  .badge.mi { color: var(--mi); border-color: #065f46; background: rgba(52,211,153,0.12); }
+  .badge.rest { color: var(--rest); border-color: #1e40af; background: rgba(96,165,250,0.12); }
+  .badge.trans { color: var(--warn); border-color: #92400e; background: rgba(245,158,11,0.12); }
+  canvas { width: 100%; display: block; border-radius: 8px; background: #0f172a; }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .metric-box {
+    background: #0f172a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .metric-box .lbl { font-size: 0.72rem; color: var(--muted); }
+  .metric-box .val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .timeline-wrap { margin-top: 6px; }
+  .scrubber-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); }
+  .scrubber-row input[type="range"] { flex: 1; padding: 0; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>fNIRS Motor Imagery vs. Rest — Virtual Cluster Space &amp; Crosshair Neurofeedback</h1>
+    <p>Real held-out healthy participant trajectories from Hugging Face <code>sposso22/fnirs-datasets</code> (<code>mind</code>, 49 ch, CAR + connectivity)</p>
+  </div>
+  <div id="phaseBadge" class="badge rest">Phase: REST</div>
+</header>
+
+<div class="controls">
+  <div class="ctrl-group">
+    <label for="subjSel">Participant:</label>
+    <select id="subjSel">
+      <option value="sub-01">sub-01 (Distinct clusters)</option>
+      <option value="sub-06">sub-06 (Moderately distinct)</option>
+      <option value="sub-09">sub-09 (Partially overlapping)</option>
+      <option value="sub-04">sub-04 (Overlapping / low-sep)</option>
+    </select>
+  </div>
+  <div class="ctrl-group">
+    <label for="methSel">Virtual Space Method:</label>
+    <select id="methSel">
+      <option value="3_Shrinkage_LDA">3. Shrinkage LDA</option>
+      <option value="2_Centroid_Mahalanobis">2. Centroid Distance Ratio (Mahalanobis)</option>
+      <option value="4b_1DCNN_2DSpace">4b. 1D-CNN 2D Bottleneck</option>
+      <option value="4a_RBF_SVM">4a. RBF-SVM</option>
+      <option value="1_Canonical_ROI">1. Canonical ROI (Zero-Calib)</option>
+    </select>
+  </div>
+  <button id="playBtn" class="primary">Pause</button>
+  <button id="resetBtn">Reset</button>
+  <div class="ctrl-group">
+    <label for="speedSel">Speed:</label>
+    <select id="speedSel">
+      <option value="1">1×</option>
+      <option value="2" selected>2×</option>
+      <option value="4">4×</option>
+    </select>
+  </div>
+  <div class="ctrl-group">
+    <label for="gainSlider">Drift Gain: <span id="gainVal">0.14</span></label>
+    <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:95px" />
+  </div>
+  <div class="ctrl-group">
+    <label for="diffSlider">Target Difficulty: <span id="diffVal">Medium (r=0.35)</span></label>
+    <input id="diffSlider" type="range" min="1" max="10" step="1" value="5" style="width:110px" />
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">1. 2D Virtual Cluster Space (Rest vs. MI)</span>
+      <span id="aucBadge" class="badge">Held-out AUC: —</span>
+    </div>
+    <canvas id="spaceCanvas" width="560" height="400"></canvas>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">2. Continuous Graded Target &amp; Crosshair</span>
+      <span id="driftDirBadge" class="badge">Drift: —</span>
+    </div>
+    <canvas id="targetCanvas" width="560" height="400"></canvas>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <span class="card-title">3. Real-Time Held-Out Session Timeline (Blue = Rest Block, Green = MI Trials)</span>
+    <span id="timeLabel" class="badge">t = 0.0 s</span>
+  </div>
+  <div class="timeline-wrap">
+    <canvas id="timelineCanvas" width="1140" height="145"></canvas>
+    <div class="scrubber-row">
+      <span>0 s</span>
+      <input id="scrubber" type="range" min="0" max="239" value="0" />
+      <span id="maxTimeLbl">240 s</span>
+    </div>
+  </div>
+  <div class="metrics">
+    <div class="metric-box"><div class="lbl">MI vs. Rest Score s(t)</div><div id="mScore" class="val">0.00</div></div>
+    <div class="metric-box"><div class="lbl">Crosshair Target Proximity</div><div id="mProx" class="val">50%</div></div>
+    <div class="metric-box"><div class="lbl">Dist to MI / Dist to Rest</div><div id="mRatio" class="val">1.00</div></div>
+    <div class="metric-box"><div class="lbl">Time in Target Zone (<span id="ttzThreshLbl">&lt;35%</span>)</div><div id="mTtz" class="val">0%</div></div>
+  </div>
+</div>
+
+<script>
+const TRAJ_DATA = __TRAJ_JSON__;
+
+const subjSel = document.getElementById("subjSel");
+const methSel = document.getElementById("methSel");
+const playBtn = document.getElementById("playBtn");
+const resetBtn = document.getElementById("resetBtn");
+const speedSel = document.getElementById("speedSel");
+const gainSlider = document.getElementById("gainSlider");
+const gainVal = document.getElementById("gainVal");
+const diffSlider = document.getElementById("diffSlider");
+const diffVal = document.getElementById("diffVal");
+const ttzThreshLbl = document.getElementById("ttzThreshLbl");
+const scrubber = document.getElementById("scrubber");
+
+function getTargetRadius() {
+  // Difficulty 1 (Easiest, r=0.55) -> Difficulty 10 (Hardest, r=0.10)
+  const d = parseInt(diffSlider.value, 10);
+  return Math.round((0.60 - 0.05 * d) * 100) / 100;
+}
+
+function updateDifficultyLabel() {
+  const d = parseInt(diffSlider.value, 10);
+  const r = getTargetRadius();
+  const tag = d <= 3 ? "Easy" : (d <= 6 ? "Medium" : (d <= 8 ? "Hard" : "Expert"));
+  diffVal.textContent = `${tag} (r=${r.toFixed(2)})`;
+  ttzThreshLbl.textContent = `<${Math.round(r * 100)}%`;
+}
+
+const spaceCtx = document.getElementById("spaceCanvas").getContext("2d");
+const targetCtx = document.getElementById("targetCanvas").getContext("2d");
+const timeCtx = document.getElementById("timelineCanvas").getContext("2d");
+
+let playing = true;
+let idx = 0;
+let lastFrame = 0;
+let rHistory = [];
+let angleHistory = [];
+
+function getCur() {
+  const s = TRAJ_DATA[subjSel.value];
+  const m = s.methods[methSel.value];
+  return { s, m };
+}
+
+function recomputeDrift() {
+  const { s, m } = getCur();
+  const gain = parseFloat(gainSlider.value);
+  gainVal.textContent = gain.toFixed(2);
+  rHistory = [];
+  angleHistory = [];
+  let r = 0.55;
+  let ang = -Math.PI / 4;
+  for (let i = 0; i < m.traj_score.length; i++) {
+    const sc = m.traj_score[i];
+    // Continuous graded drift: closer to MI (sc>0) -> r decreases toward 0 (bullseye);
+    // closer to Rest (sc<0) -> r increases toward 1 (outer ring)
+    r = Math.max(0.04, Math.min(0.96, r - gain * sc));
+    // Subtle angular wander driven by orthogonal 2D axis so crosshair feels alive
+    const orth = m.traj_xy[i][1];
+    ang += 0.06 * Math.tanh(orth);
+    rHistory.push(r);
+    angleHistory.push(ang);
+  }
+  scrubber.max = Math.max(0, s.t_sec.length - 1);
+  document.getElementById("maxTimeLbl").textContent = Math.round(s.t_sec[s.t_sec.length - 1]) + " s";
+  document.getElementById("aucBadge").textContent = `Held-out AUC: ${m.heldout_auc.toFixed(3)}`;
+}
+
+function toSpacePx(x, y, W, H) {
+  const pad = 38;
+  const lim = 3.2;
+  const px = pad + ((x + lim) / (2 * lim)) * (W - 2 * pad);
+  const py = H - pad - ((y + lim) / (2 * lim)) * (H - 2 * pad);
+  return [px, py];
+}
+
+function drawEllipse(ctx, pts, color, W, H) {
+  if (pts.length < 3) return;
+  let mx = 0, my = 0;
+  for (const p of pts) { mx += p[0]; my += p[1]; }
+  mx /= pts.length; my /= pts.length;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) {
+    const dx = p[0] - mx, dy = p[1] - my;
+    sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+  }
+  sxx /= pts.length; syy /= pts.length; sxy /= pts.length;
+  const tr = sxx + syy;
+  const det = Math.max(1e-6, sxx * syy - sxy * sxy);
+  const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+  const l1 = Math.max(1e-4, tr / 2 + disc);
+  const l2 = Math.max(1e-4, tr / 2 - disc);
+  const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+
+  const [cx, cy] = toSpacePx(mx, my, W, H);
+  const scale = (W - 76) / 6.4;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-angle);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 1.5 * Math.sqrt(l1) * scale, 1.5 * Math.sqrt(l2) * scale, 0, 0, Math.PI * 2);
+  ctx.fillStyle = color + "1f";
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpace() {
+  const { s, m } = getCur();
+  const W = spaceCtx.canvas.width, H = spaceCtx.canvas.height;
+  spaceCtx.clearRect(0, 0, W, H);
+
+  // Axes grid
+  spaceCtx.strokeStyle = "#1e293b";
+  spaceCtx.lineWidth = 1;
+  for (let g = -3; g <= 3; g++) {
+    const [gx] = toSpacePx(g, 0, W, H);
+    const [, gy] = toSpacePx(0, g, W, H);
+    spaceCtx.beginPath(); spaceCtx.moveTo(gx, 24); spaceCtx.lineTo(gx, H - 24); spaceCtx.stroke();
+    spaceCtx.beginPath(); spaceCtx.moveTo(24, gy); spaceCtx.lineTo(W - 24, gy); spaceCtx.stroke();
+  }
+  const [zx, zy] = toSpacePx(0, 0, W, H);
+  spaceCtx.strokeStyle = "#475569";
+  spaceCtx.setLineDash([4, 4]);
+  spaceCtx.beginPath(); spaceCtx.moveTo(zx, 24); spaceCtx.lineTo(zx, H - 24); spaceCtx.stroke();
+  spaceCtx.beginPath(); spaceCtx.moveTo(24, zy); spaceCtx.lineTo(W - 24, zy); spaceCtx.stroke();
+  spaceCtx.setLineDash([]);
+
+  // Calibration clouds & ellipses
+  for (const p of m.calib_rest_xy) {
+    const [px, py] = toSpacePx(p[0], p[1], W, H);
+    spaceCtx.fillStyle = "rgba(96,165,250,0.28)";
+    spaceCtx.beginPath(); spaceCtx.arc(px, py, 3.2, 0, Math.PI * 2); spaceCtx.fill();
+  }
+  for (const p of m.calib_mi_xy) {
+    const [px, py] = toSpacePx(p[0], p[1], W, H);
+    spaceCtx.fillStyle = "rgba(52,211,153,0.28)";
+    spaceCtx.beginPath(); spaceCtx.arc(px, py, 3.2, 0, Math.PI * 2); spaceCtx.fill();
+  }
+  drawEllipse(spaceCtx, m.calib_rest_xy, "#60a5fa", W, H);
+  drawEllipse(spaceCtx, m.calib_mi_xy, "#34d399", W, H);
+
+  // Centroids
+  const [rcx, rcy] = toSpacePx(m.rest_centroid[0], m.rest_centroid[1], W, H);
+  const [mcx, mcy] = toSpacePx(m.mi_centroid[0], m.mi_centroid[1], W, H);
+  spaceCtx.fillStyle = "#60a5fa";
+  spaceCtx.beginPath(); spaceCtx.arc(rcx, rcy, 7, 0, Math.PI * 2); spaceCtx.fill();
+  spaceCtx.fillStyle = "#e2e8f0"; spaceCtx.font = "600 11px sans-serif";
+  spaceCtx.fillText("REST Centroid", rcx - 34, rcy - 12);
+
+  spaceCtx.fillStyle = "#34d399";
+  spaceCtx.beginPath(); spaceCtx.arc(mcx, mcy, 7, 0, Math.PI * 2); spaceCtx.fill();
+  spaceCtx.fillStyle = "#e2e8f0";
+  spaceCtx.fillText("MI Target", mcx - 24, mcy - 12);
+
+  // Fading trajectory trail (last 18s)
+  const startTrail = Math.max(0, idx - 18);
+  for (let i = startTrail; i < idx; i++) {
+    const [x1, y1] = toSpacePx(m.traj_xy[i][0], m.traj_xy[i][1], W, H);
+    const [x2, y2] = toSpacePx(m.traj_xy[i + 1][0], m.traj_xy[i + 1][1], W, H);
+    const a = (i - startTrail + 1) / (idx - startTrail + 1);
+    spaceCtx.strokeStyle = `rgba(250, 204, 21, ${0.15 + 0.75 * a})`;
+    spaceCtx.lineWidth = 2.2;
+    spaceCtx.beginPath(); spaceCtx.moveTo(x1, y1); spaceCtx.lineTo(x2, y2); spaceCtx.stroke();
+  }
+
+  // Current brain state cursor & distance vectors
+  const cur = m.traj_xy[idx];
+  const [px, py] = toSpacePx(cur[0], cur[1], W, H);
+  spaceCtx.setLineDash([5, 4]);
+  spaceCtx.strokeStyle = "rgba(96,165,250,0.65)";
+  spaceCtx.lineWidth = 1.4;
+  spaceCtx.beginPath(); spaceCtx.moveTo(px, py); spaceCtx.lineTo(rcx, rcy); spaceCtx.stroke();
+  spaceCtx.strokeStyle = "rgba(52,211,153,0.75)";
+  spaceCtx.beginPath(); spaceCtx.moveTo(px, py); spaceCtx.lineTo(mcx, mcy); spaceCtx.stroke();
+  spaceCtx.setLineDash([]);
+
+  spaceCtx.fillStyle = "#facc15";
+  spaceCtx.strokeStyle = "#0f172a";
+  spaceCtx.lineWidth = 2.5;
+  spaceCtx.beginPath(); spaceCtx.arc(px, py, 8, 0, Math.PI * 2); spaceCtx.fill(); spaceCtx.stroke();
+
+  // Axis captions
+  spaceCtx.fillStyle = "#94a3b8";
+  spaceCtx.font = "11px sans-serif";
+  spaceCtx.fillText("← Closer to REST", 30, H - 10);
+  spaceCtx.fillText("Closer to MI →", W - 110, H - 10);
+}
+
+function drawTarget() {
+  const { s, m } = getCur();
+  const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const maxR = Math.min(W, H) * 0.42;
+  targetCtx.clearRect(0, 0, W, H);
+
+  const targetR = getTargetRadius();
+
+  // Concentric background rings + dynamic Target Zone ring controlled by Difficulty slider
+  const bgRings = [
+    { frac: 1.00, col: "#1e293b", stroke: "#334155" },
+    { frac: 0.72, col: "#162033", stroke: "#334155" },
+    { frac: 0.45, col: "#0f2937", stroke: "#334155" },
+  ];
+  for (const rg of bgRings) {
+    targetCtx.beginPath();
+    targetCtx.arc(cx, cy, maxR * rg.frac, 0, Math.PI * 2);
+    targetCtx.fillStyle = rg.col;
+    targetCtx.fill();
+    targetCtx.strokeStyle = rg.stroke;
+    targetCtx.lineWidth = 1.4;
+    targetCtx.stroke();
+  }
+  // Dynamic target zone circle (scales with Target Difficulty slider!)
+  targetCtx.beginPath();
+  targetCtx.arc(cx, cy, maxR * targetR, 0, Math.PI * 2);
+  targetCtx.fillStyle = "rgba(52,211,153,0.22)";
+  targetCtx.fill();
+  targetCtx.strokeStyle = "#34d399";
+  targetCtx.lineWidth = 2.2;
+  targetCtx.stroke();
+
+  // Bullseye center dot
+  targetCtx.beginPath();
+  targetCtx.arc(cx, cy, 5, 0, Math.PI * 2);
+  targetCtx.fillStyle = "#34d399";
+  targetCtx.fill();
+
+  // Crosshair trail
+  const trailStart = Math.max(0, idx - 16);
+  for (let i = trailStart; i < idx; i++) {
+    const x1 = cx + Math.cos(angleHistory[i]) * rHistory[i] * maxR;
+    const y1 = cy + Math.sin(angleHistory[i]) * rHistory[i] * maxR;
+    const x2 = cx + Math.cos(angleHistory[i + 1]) * rHistory[i + 1] * maxR;
+    const y2 = cy + Math.sin(angleHistory[i + 1]) * rHistory[i + 1] * maxR;
+    const a = (i - trailStart + 1) / (idx - trailStart + 1);
+    targetCtx.strokeStyle = `rgba(56, 189, 248, ${0.12 + 0.55 * a})`;
+    targetCtx.lineWidth = 2;
+    targetCtx.beginPath(); targetCtx.moveTo(x1, y1); targetCtx.lineTo(x2, y2); targetCtx.stroke();
+  }
+
+  // Current crosshair
+  const r = rHistory[idx];
+  const ang = angleHistory[idx];
+  const sc = m.traj_score[idx];
+  const x = cx + Math.cos(ang) * r * maxR;
+  const y = cy + Math.sin(ang) * r * maxR;
+
+  const inZone = r <= targetR;
+  const chCol = inZone ? "#34d399" : (sc > 0 ? "#38bdf8" : "#f59e0b");
+
+  // Glow
+  targetCtx.save();
+  targetCtx.strokeStyle = chCol;
+  targetCtx.lineWidth = 2.6;
+  targetCtx.shadowColor = chCol;
+  targetCtx.shadowBlur = inZone ? 16 : 8;
+  targetCtx.beginPath(); targetCtx.arc(x, y, 16, 0, Math.PI * 2); targetCtx.stroke();
+  targetCtx.beginPath();
+  targetCtx.moveTo(x - 24, y); targetCtx.lineTo(x - 7, y);
+  targetCtx.moveTo(x + 7, y); targetCtx.lineTo(x + 24, y);
+  targetCtx.moveTo(x, y - 24); targetCtx.lineTo(x, y - 7);
+  targetCtx.moveTo(x, y + 7); targetCtx.lineTo(x, y + 24);
+  targetCtx.stroke();
+  targetCtx.restore();
+
+  targetCtx.fillStyle = "#34d399";
+  targetCtx.font = "600 11px sans-serif";
+  targetCtx.fillText(`TARGET ZONE (r=${targetR.toFixed(2)})`, cx - 58, cy - maxR * targetR - 8);
+  targetCtx.fillStyle = "#94a3b8";
+  targetCtx.font = "11px sans-serif";
+  targetCtx.fillText("REST / OUTER DRIFT", cx - 54, cy + maxR + 18);
+}
+
+function drawTimeline() {
+  const { s, m } = getCur();
+  const W = timeCtx.canvas.width, H = timeCtx.canvas.height;
+  const N = s.t_sec.length;
+  timeCtx.clearRect(0, 0, W, H);
+
+  // Shaded ground truth phases
+  for (let i = 0; i < N - 1; i++) {
+    const x1 = (i / (N - 1)) * W;
+    const x2 = ((i + 1) / (N - 1)) * W;
+    if (s.phase[i] === 0) {
+      timeCtx.fillStyle = "rgba(96,165,250,0.16)";
+      timeCtx.fillRect(x1, 0, x2 - x1 + 1, H);
+    } else if (s.phase[i] === 1) {
+      timeCtx.fillStyle = "rgba(52,211,153,0.18)";
+      timeCtx.fillRect(x1, 0, x2 - x1 + 1, H);
+    }
+  }
+
+  // Zero line
+  timeCtx.strokeStyle = "#475569";
+  timeCtx.setLineDash([4, 4]);
+  timeCtx.beginPath(); timeCtx.moveTo(0, H / 2); timeCtx.lineTo(W, H / 2); timeCtx.stroke();
+  timeCtx.setLineDash([]);
+
+  // Similarity score s(t)
+  timeCtx.strokeStyle = "#38bdf8";
+  timeCtx.lineWidth = 1.6;
+  timeCtx.beginPath();
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * W;
+    const y = H / 2 - m.traj_score[i] * (H * 0.42);
+    if (i === 0) timeCtx.moveTo(x, y); else timeCtx.lineTo(x, y);
+  }
+  timeCtx.stroke();
+
+  // Crosshair proximity (1 - 2*r)
+  timeCtx.strokeStyle = "#34d399";
+  timeCtx.lineWidth = 2.4;
+  timeCtx.beginPath();
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * W;
+    const prox = 1 - 2 * rHistory[i];
+    const y = H / 2 - prox * (H * 0.42);
+    if (i === 0) timeCtx.moveTo(x, y); else timeCtx.lineTo(x, y);
+  }
+  timeCtx.stroke();
+
+  // Playhead
+  const px = (idx / Math.max(1, N - 1)) * W;
+  timeCtx.strokeStyle = "#facc15";
+  timeCtx.lineWidth = 2;
+  timeCtx.beginPath(); timeCtx.moveTo(px, 0); timeCtx.lineTo(px, H); timeCtx.stroke();
+}
+
+function updateMetrics() {
+  const { s, m } = getCur();
+  const sc = m.traj_score[idx];
+  const r = rHistory[idx];
+  const ph = s.phase[idx];
+
+  const pb = document.getElementById("phaseBadge");
+  if (ph === 1) { pb.textContent = "Ground Truth: MOTOR IMAGERY"; pb.className = "badge mi"; }
+  else if (ph === 0) { pb.textContent = "Ground Truth: REST"; pb.className = "badge rest"; }
+  else { pb.textContent = "Ground Truth: TRANSITION"; pb.className = "badge trans"; }
+
+  const db = document.getElementById("driftDirBadge");
+  if (sc > 0.05) { db.textContent = "Drifting → TOWARD TARGET"; db.className = "badge mi"; }
+  else if (sc < -0.05) { db.textContent = "Drifting ← AWAY FROM TARGET"; db.className = "badge rest"; }
+  else { db.textContent = "Drift: NEUTRAL"; db.className = "badge trans"; }
+
+  document.getElementById("timeLabel").textContent = `t = ${s.t_sec[idx].toFixed(1)} s`;
+  document.getElementById("mScore").textContent = (sc >= 0 ? "+" : "") + sc.toFixed(2);
+  document.getElementById("mScore").style.color = sc >= 0 ? "#34d399" : "#60a5fa";
+  document.getElementById("mProx").textContent = Math.round((1 - r) * 100) + "%";
+
+  const cur = m.traj_xy[idx];
+  const dMi = Math.hypot(cur[0] - m.mi_centroid[0], cur[1] - m.mi_centroid[1]);
+  const dRest = Math.hypot(cur[0] - m.rest_centroid[0], cur[1] - m.rest_centroid[1]);
+  document.getElementById("mRatio").textContent = (dMi / (dRest + 1e-4)).toFixed(2);
+
+  const targetR = getTargetRadius();
+  let inZ = 0;
+  for (let i = 0; i <= idx; i++) if (rHistory[i] <= targetR) inZ++;
+  document.getElementById("mTtz").textContent = Math.round((inZ / (idx + 1)) * 100) + "%";
+  scrubber.value = idx;
+}
+
+function renderAll() {
+  drawSpace();
+  drawTarget();
+  drawTimeline();
+  updateMetrics();
+}
+
+function loop(ts) {
+  if (playing) {
+    const stepMs = 450 / parseFloat(speedSel.value);
+    if (ts - lastFrame >= stepMs) {
+      lastFrame = ts;
+      const N = getCur().s.t_sec.length;
+      idx = (idx + 1) % N;
+      renderAll();
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+subjSel.addEventListener("change", () => { idx = 0; recomputeDrift(); renderAll(); });
+methSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
+gainSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
+diffSlider.addEventListener("input", () => { updateDifficultyLabel(); renderAll(); });
+scrubber.addEventListener("input", () => { idx = parseInt(scrubber.value, 10); renderAll(); });
+playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; });
+resetBtn.addEventListener("click", () => { idx = 0; renderAll(); });
+
+updateDifficultyLabel();
+recomputeDrift();
+renderAll();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+"""
+
+out_path = os.path.join(BASE_DIR, "virtual_space_explorer.html")
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write(HTML_TEMPLATE.replace("__TRAJ_JSON__", TRAJ_JSON))
+
+print(f"Built self-contained explorer: {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB)")

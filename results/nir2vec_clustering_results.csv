@@ -1,0 +1,9 @@
+representation,readout,raw_16d_sil,within_sess_auc,within_sess_d,within_sess_sil2d,cross_run_auc,cross_run_d,cross_subj_auc
+NIR2Vec-SSL (16-D),Shrinkage_LDA,0.024,0.618,0.41,0.027,0.56,0.222,0.48
+NIR2Vec-SSL (16-D),Centroid_Mahal,0.024,0.582,0.305,0.024,0.545,0.183,0.478
+NIR2Vec-Random (16-D),Shrinkage_LDA,0.0188,0.577,0.273,0.021,0.531,0.137,0.552
+NIR2Vec-Random (16-D),Centroid_Mahal,0.0188,0.57,0.247,0.018,0.544,0.188,0.532
+CAR+Conn PCA-32,Shrinkage_LDA,0.0253,0.605,0.396,0.037,0.597,0.333,0.533
+CAR+Conn PCA-32,Centroid_Mahal,0.0253,0.59,0.373,0.03,0.632,0.424,0.475
+Hybrid (NIR2Vec-16 + CAR+Conn-32),Shrinkage_LDA,0.0247,0.612,0.436,0.048,0.583,0.268,0.529
+Hybrid (NIR2Vec-16 + CAR+Conn-32),Centroid_Mahal,0.0247,0.591,0.366,0.026,0.601,0.338,0.49
