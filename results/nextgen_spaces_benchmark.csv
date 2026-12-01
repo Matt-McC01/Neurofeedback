@@ -1,0 +1,10 @@
+space,mind_ws_auc,mind_cr_auc,stroke_pooled_auc,stroke_best_side_auc,composite_score
+Baseline: Native CAR+Conn LDA,0.64,0.593,0.797,0.826,0.6863333333333334
+2. Supervised Metric (NCA + Mahal.),0.608,0.66,0.747,0.751,0.673
+4. Canonical HRF-GLM Beta Space + LDA,0.627,0.583,0.766,0.789,0.6663333333333333
+3. Motor+Rest-Only 3D ROI-Grid NIR2Vec,0.641,0.611,0.683,0.705,0.6523333333333333
+6b. Native CBSI + Connectivity LDA,0.566,0.542,0.756,0.784,0.6306666666666667
+6a. Cap-Agnostic 24-ROI CBSI+Conn LDA,0.562,0.561,0.735,0.761,0.6280000000000001
+5. Common Spatial Patterns (CSP) + LDA,0.539,0.509,0.676,0.723,0.5903333333333333
+1b. Riemannian Tangent Space + LDA,0.541,0.532,0.594,0.643,0.572
+1a. Riemannian Geodesic MDM,0.532,0.523,0.595,0.64,0.5650000000000001
