@@ -1,8 +1,10 @@
 """
 Builds a self-contained interactive HTML explorer (`virtual_space_explorer.html`)
 combining the 2D Rest-vs-MI Virtual Cluster Space with the continuous graded
-Target & Crosshair neurofeedback interface, driven by real held-out fNIRS recordings
-from `sposso22/fnirs-datasets` (`mind`).
+Target & Crosshair neurofeedback interface, supporting:
+  1. Bilateral Left-Hand / Right-Hand / Pooled MI vs. Rest (`stroke_bci`, 28 ch)
+  2. Healthy 2D Motor Imagery vs. Rest (`mind`, 49 ch)
+  3. Live Target Difficulty slider (resizes target zone & TTZ %) and Drift Gain slider.
 """
 
 import os
@@ -12,7 +14,28 @@ BASE_DIR = os.path.dirname(__file__)
 RES_DIR = os.path.join(BASE_DIR, "results")
 
 with open(os.path.join(RES_DIR, "explorer_trajectories.json"), "r", encoding="utf-8") as f:
-    TRAJ_JSON = f.read()
+    MIND_DATA = json.load(f)
+
+with open(os.path.join(RES_DIR, "lr_trajectories.json"), "r", encoding="utf-8") as f:
+    LR_DATA = json.load(f)
+
+# Normalize both cohorts into one unified structure:
+#   entry = { subject_id, cohort, recording_id, has_lr, t_sec, phase, modes: { left|right|pooled: { method: {...} } } }
+UNIFIED = {}
+for k, v in LR_DATA.items():
+    UNIFIED[k] = v
+for k, v in MIND_DATA.items():
+    UNIFIED[k] = {
+        "subject_id": v["subject_id"],
+        "cohort": "mind",
+        "recording_id": v["recording_id"],
+        "has_lr": False,
+        "t_sec": v["t_sec"],
+        "phase": v["phase"],  # 0=Rest, 1=MI, -1=Transition
+        "modes": {"pooled": v["methods"]},
+    }
+
+UNIFIED_JSON = json.dumps(UNIFIED)
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
@@ -29,6 +52,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     --muted: #94a3b8;
     --rest: #60a5fa;
     --mi: #34d399;
+    --other: #a78bfa;
     --warn: #f59e0b;
     --accent: #38bdf8;
   }
@@ -73,6 +97,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     font-size: 0.82rem;
     cursor: pointer;
   }
+  select:disabled { opacity: 0.5; cursor: not-allowed; }
   button.primary { background: #0284c7; border-color: #38bdf8; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
   .grid {
@@ -105,6 +130,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .badge.mi { color: var(--mi); border-color: #065f46; background: rgba(52,211,153,0.12); }
   .badge.rest { color: var(--rest); border-color: #1e40af; background: rgba(96,165,250,0.12); }
+  .badge.other { color: var(--other); border-color: #5b21b6; background: rgba(167,139,250,0.14); }
   .badge.trans { color: var(--warn); border-color: #92400e; background: rgba(245,158,11,0.12); }
   canvas { width: 100%; display: block; border-radius: 8px; background: #0f172a; }
   .metrics {
@@ -131,7 +157,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <header>
   <div>
     <h1>fNIRS Motor Imagery vs. Rest — Virtual Cluster Space &amp; Crosshair Neurofeedback</h1>
-    <p>Real held-out healthy participant trajectories from Hugging Face <code>sposso22/fnirs-datasets</code> (<code>mind</code>, 49 ch, CAR + connectivity)</p>
+    <p>Real held-out fNIRS recordings from Hugging Face <code>sposso22/fnirs-datasets</code> (<code>stroke_bci</code> Left/Right MI &amp; <code>mind</code> Healthy MI)</p>
   </div>
   <div id="phaseBadge" class="badge rest">Phase: REST</div>
 </header>
@@ -140,20 +166,36 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="ctrl-group">
     <label for="subjSel">Participant:</label>
     <select id="subjSel">
-      <option value="sub-01">sub-01 (Distinct clusters)</option>
-      <option value="sub-06">sub-06 (Moderately distinct)</option>
-      <option value="sub-09">sub-09 (Partially overlapping)</option>
-      <option value="sub-04">sub-04 (Overlapping / low-sep)</option>
+      <optgroup label="Bilateral Left/Right MI (stroke_bci)">
+        <option value="Subject12" selected>Subject12 (Left 0.97 / Right 0.93)</option>
+        <option value="Subject14">Subject14 (Left 0.95 / Right 0.87)</option>
+        <option value="Subject13">Subject13 (Right 0.85 / Left 0.79)</option>
+        <option value="Subject11">Subject11 (Right 0.73 / Left 0.63)</option>
+      </optgroup>
+      <optgroup label="Healthy 2D MI (mind)">
+        <option value="sub-01">sub-01 (Distinct, AUC 0.94)</option>
+        <option value="sub-06">sub-06 (Moderate, AUC 0.78)</option>
+        <option value="sub-09">sub-09 (Overlapping, AUC 0.71)</option>
+        <option value="sub-04">sub-04 (Low-Sep, AUC 0.43)</option>
+      </optgroup>
+    </select>
+  </div>
+  <div class="ctrl-group">
+    <label for="handSel">Target Side:</label>
+    <select id="handSel">
+      <option value="left" selected>Left Hand MI vs. Rest</option>
+      <option value="right">Right Hand MI vs. Rest</option>
+      <option value="pooled">Pooled (Both Hands) vs. Rest</option>
     </select>
   </div>
   <div class="ctrl-group">
     <label for="methSel">Virtual Space Method:</label>
     <select id="methSel">
-      <option value="3_Shrinkage_LDA">3. Shrinkage LDA</option>
-      <option value="2_Centroid_Mahalanobis">2. Centroid Distance Ratio (Mahalanobis)</option>
-      <option value="4b_1DCNN_2DSpace">4b. 1D-CNN 2D Bottleneck</option>
-      <option value="4a_RBF_SVM">4a. RBF-SVM</option>
-      <option value="1_Canonical_ROI">1. Canonical ROI (Zero-Calib)</option>
+      <option value="3_Shrinkage_LDA" selected>Shrinkage LDA</option>
+      <option value="2_Centroid_Mahalanobis">Centroid Distance Ratio (Mahalanobis)</option>
+      <option value="4b_1DCNN_2DSpace">1D-CNN 2D Bottleneck (mind only)</option>
+      <option value="4a_RBF_SVM">RBF-SVM (mind only)</option>
+      <option value="1_Canonical_ROI">Canonical ROI (mind only)</option>
     </select>
   </div>
   <button id="playBtn" class="primary">Pause</button>
@@ -168,18 +210,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </div>
   <div class="ctrl-group">
     <label for="gainSlider">Drift Gain: <span id="gainVal">0.14</span></label>
-    <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:95px" />
+    <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:90px" />
   </div>
   <div class="ctrl-group">
     <label for="diffSlider">Target Difficulty: <span id="diffVal">Medium (r=0.35)</span></label>
-    <input id="diffSlider" type="range" min="1" max="10" step="1" value="5" style="width:110px" />
+    <input id="diffSlider" type="range" min="1" max="10" step="1" value="5" style="width:105px" />
   </div>
 </div>
 
 <div class="grid">
   <div class="card">
     <div class="card-header">
-      <span class="card-title">1. 2D Virtual Cluster Space (Rest vs. MI)</span>
+      <span id="spaceTitle" class="card-title">1. 2D Virtual Cluster Space (Rest vs. Left Hand MI)</span>
       <span id="aucBadge" class="badge">Held-out AUC: —</span>
     </div>
     <canvas id="spaceCanvas" width="560" height="400"></canvas>
@@ -195,7 +237,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 <div class="card">
   <div class="card-header">
-    <span class="card-title">3. Real-Time Held-Out Session Timeline (Blue = Rest Block, Green = MI Trials)</span>
+    <span id="timelineTitle" class="card-title">3. Real-Time Held-Out Session Timeline (Blue = Rest, Green = Target Hand MI, Purple = Non-Target Hand MI)</span>
     <span id="timeLabel" class="badge">t = 0.0 s</span>
   </div>
   <div class="timeline-wrap">
@@ -207,7 +249,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
   <div class="metrics">
-    <div class="metric-box"><div class="lbl">MI vs. Rest Score s(t)</div><div id="mScore" class="val">0.00</div></div>
+    <div class="metric-box"><div class="lbl">Target MI vs. Rest Score s(t)</div><div id="mScore" class="val">0.00</div></div>
     <div class="metric-box"><div class="lbl">Crosshair Target Proximity</div><div id="mProx" class="val">50%</div></div>
     <div class="metric-box"><div class="lbl">Dist to MI / Dist to Rest</div><div id="mRatio" class="val">1.00</div></div>
     <div class="metric-box"><div class="lbl">Time in Target Zone (<span id="ttzThreshLbl">&lt;35%</span>)</div><div id="mTtz" class="val">0%</div></div>
@@ -215,9 +257,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 </div>
 
 <script>
-const TRAJ_DATA = __TRAJ_JSON__;
+const TRAJ_DATA = __UNIFIED_JSON__;
 
 const subjSel = document.getElementById("subjSel");
+const handSel = document.getElementById("handSel");
 const methSel = document.getElementById("methSel");
 const playBtn = document.getElementById("playBtn");
 const resetBtn = document.getElementById("resetBtn");
@@ -229,8 +272,17 @@ const diffVal = document.getElementById("diffVal");
 const ttzThreshLbl = document.getElementById("ttzThreshLbl");
 const scrubber = document.getElementById("scrubber");
 
+const spaceCtx = document.getElementById("spaceCanvas").getContext("2d");
+const targetCtx = document.getElementById("targetCanvas").getContext("2d");
+const timeCtx = document.getElementById("timelineCanvas").getContext("2d");
+
+let playing = true;
+let idx = 0;
+let lastFrame = 0;
+let rHistory = [];
+let angleHistory = [];
+
 function getTargetRadius() {
-  // Difficulty 1 (Easiest, r=0.55) -> Difficulty 10 (Hardest, r=0.10)
   const d = parseInt(diffSlider.value, 10);
   return Math.round((0.60 - 0.05 * d) * 100) / 100;
 }
@@ -243,24 +295,52 @@ function updateDifficultyLabel() {
   ttzThreshLbl.textContent = `<${Math.round(r * 100)}%`;
 }
 
-const spaceCtx = document.getElementById("spaceCanvas").getContext("2d");
-const targetCtx = document.getElementById("targetCanvas").getContext("2d");
-const timeCtx = document.getElementById("timelineCanvas").getContext("2d");
-
-let playing = true;
-let idx = 0;
-let lastFrame = 0;
-let rHistory = [];
-let angleHistory = [];
+function syncControlsForSubject() {
+  const s = TRAJ_DATA[subjSel.value];
+  if (!s.has_lr) {
+    handSel.value = "pooled";
+    handSel.disabled = true;
+  } else {
+    handSel.disabled = false;
+  }
+  const modeKey = s.has_lr ? handSel.value : "pooled";
+  const availMethods = Object.keys(s.modes[modeKey]);
+  for (const opt of methSel.options) {
+    opt.disabled = !availMethods.includes(opt.value);
+  }
+  if (!availMethods.includes(methSel.value)) {
+    methSel.value = availMethods[0];
+  }
+}
 
 function getCur() {
   const s = TRAJ_DATA[subjSel.value];
-  const m = s.methods[methSel.value];
-  return { s, m };
+  const modeKey = s.has_lr ? handSel.value : "pooled";
+  const m = s.modes[modeKey][methSel.value];
+  return { s, m, modeKey };
+}
+
+function getModeLabel(modeKey, hasLr) {
+  if (!hasLr) return "Motor Imagery";
+  if (modeKey === "left") return "Left Hand MI";
+  if (modeKey === "right") return "Right Hand MI";
+  return "Pooled (L+R) MI";
+}
+
+function classifyPhase(ph, modeKey, hasLr) {
+  // Returns: 'rest', 'target_mi', 'other_mi', or 'trans'
+  if (ph === 0) return "rest";
+  if (ph === -1) return "trans";
+  if (!hasLr) return ph === 1 ? "target_mi" : "trans";
+  if (modeKey === "pooled") return (ph === 1 || ph === 2) ? "target_mi" : "trans";
+  if (modeKey === "left") return ph === 1 ? "target_mi" : (ph === 2 ? "other_mi" : "trans");
+  if (modeKey === "right") return ph === 2 ? "target_mi" : (ph === 1 ? "other_mi" : "trans");
+  return "trans";
 }
 
 function recomputeDrift() {
-  const { s, m } = getCur();
+  syncControlsForSubject();
+  const { s, m, modeKey } = getCur();
   const gain = parseFloat(gainSlider.value);
   gainVal.textContent = gain.toFixed(2);
   rHistory = [];
@@ -269,10 +349,7 @@ function recomputeDrift() {
   let ang = -Math.PI / 4;
   for (let i = 0; i < m.traj_score.length; i++) {
     const sc = m.traj_score[i];
-    // Continuous graded drift: closer to MI (sc>0) -> r decreases toward 0 (bullseye);
-    // closer to Rest (sc<0) -> r increases toward 1 (outer ring)
     r = Math.max(0.04, Math.min(0.96, r - gain * sc));
-    // Subtle angular wander driven by orthogonal 2D axis so crosshair feels alive
     const orth = m.traj_xy[i][1];
     ang += 0.06 * Math.tanh(orth);
     rHistory.push(r);
@@ -281,6 +358,11 @@ function recomputeDrift() {
   scrubber.max = Math.max(0, s.t_sec.length - 1);
   document.getElementById("maxTimeLbl").textContent = Math.round(s.t_sec[s.t_sec.length - 1]) + " s";
   document.getElementById("aucBadge").textContent = `Held-out AUC: ${m.heldout_auc.toFixed(3)}`;
+  const mlbl = getModeLabel(modeKey, s.has_lr);
+  document.getElementById("spaceTitle").textContent = `1. 2D Virtual Cluster Space (Rest vs. ${mlbl})`;
+  document.getElementById("timelineTitle").textContent = s.has_lr && modeKey !== "pooled"
+    ? `3. Held-Out Timeline (Blue = Rest, Green = ${mlbl}, Purple = Non-Target Hand)`
+    : `3. Held-Out Timeline (Blue = Rest, Green = ${mlbl})`;
 }
 
 function toSpacePx(x, y, W, H) {
@@ -292,7 +374,7 @@ function toSpacePx(x, y, W, H) {
 }
 
 function drawEllipse(ctx, pts, color, W, H) {
-  if (pts.length < 3) return;
+  if (!pts || pts.length < 3) return;
   let mx = 0, my = 0;
   for (const p of pts) { mx += p[0]; my += p[1]; }
   mx /= pts.length; my /= pts.length;
@@ -325,11 +407,10 @@ function drawEllipse(ctx, pts, color, W, H) {
 }
 
 function drawSpace() {
-  const { s, m } = getCur();
+  const { s, m, modeKey } = getCur();
   const W = spaceCtx.canvas.width, H = spaceCtx.canvas.height;
   spaceCtx.clearRect(0, 0, W, H);
 
-  // Axes grid
   spaceCtx.strokeStyle = "#1e293b";
   spaceCtx.lineWidth = 1;
   for (let g = -3; g <= 3; g++) {
@@ -345,7 +426,15 @@ function drawSpace() {
   spaceCtx.beginPath(); spaceCtx.moveTo(24, zy); spaceCtx.lineTo(W - 24, zy); spaceCtx.stroke();
   spaceCtx.setLineDash([]);
 
-  // Calibration clouds & ellipses
+  // Optional non-target hand calibration cloud (purple)
+  if (m.calib_other_xy && m.calib_other_xy.length > 0) {
+    for (const p of m.calib_other_xy) {
+      const [px, py] = toSpacePx(p[0], p[1], W, H);
+      spaceCtx.fillStyle = "rgba(167,139,250,0.22)";
+      spaceCtx.beginPath(); spaceCtx.arc(px, py, 2.8, 0, Math.PI * 2); spaceCtx.fill();
+    }
+  }
+
   for (const p of m.calib_rest_xy) {
     const [px, py] = toSpacePx(p[0], p[1], W, H);
     spaceCtx.fillStyle = "rgba(96,165,250,0.28)";
@@ -359,7 +448,6 @@ function drawSpace() {
   drawEllipse(spaceCtx, m.calib_rest_xy, "#60a5fa", W, H);
   drawEllipse(spaceCtx, m.calib_mi_xy, "#34d399", W, H);
 
-  // Centroids
   const [rcx, rcy] = toSpacePx(m.rest_centroid[0], m.rest_centroid[1], W, H);
   const [mcx, mcy] = toSpacePx(m.mi_centroid[0], m.mi_centroid[1], W, H);
   spaceCtx.fillStyle = "#60a5fa";
@@ -370,9 +458,9 @@ function drawSpace() {
   spaceCtx.fillStyle = "#34d399";
   spaceCtx.beginPath(); spaceCtx.arc(mcx, mcy, 7, 0, Math.PI * 2); spaceCtx.fill();
   spaceCtx.fillStyle = "#e2e8f0";
-  spaceCtx.fillText("MI Target", mcx - 24, mcy - 12);
+  const mlbl = getModeLabel(modeKey, s.has_lr);
+  spaceCtx.fillText(mlbl, mcx - 32, mcy - 12);
 
-  // Fading trajectory trail (last 18s)
   const startTrail = Math.max(0, idx - 18);
   for (let i = startTrail; i < idx; i++) {
     const [x1, y1] = toSpacePx(m.traj_xy[i][0], m.traj_xy[i][1], W, H);
@@ -383,7 +471,6 @@ function drawSpace() {
     spaceCtx.beginPath(); spaceCtx.moveTo(x1, y1); spaceCtx.lineTo(x2, y2); spaceCtx.stroke();
   }
 
-  // Current brain state cursor & distance vectors
   const cur = m.traj_xy[idx];
   const [px, py] = toSpacePx(cur[0], cur[1], W, H);
   spaceCtx.setLineDash([5, 4]);
@@ -399,23 +486,20 @@ function drawSpace() {
   spaceCtx.lineWidth = 2.5;
   spaceCtx.beginPath(); spaceCtx.arc(px, py, 8, 0, Math.PI * 2); spaceCtx.fill(); spaceCtx.stroke();
 
-  // Axis captions
   spaceCtx.fillStyle = "#94a3b8";
   spaceCtx.font = "11px sans-serif";
   spaceCtx.fillText("← Closer to REST", 30, H - 10);
-  spaceCtx.fillText("Closer to MI →", W - 110, H - 10);
+  spaceCtx.fillText(`Closer to ${mlbl} →`, W - 160, H - 10);
 }
 
 function drawTarget() {
-  const { s, m } = getCur();
+  const { m } = getCur();
   const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
   const cx = W / 2, cy = H / 2;
   const maxR = Math.min(W, H) * 0.42;
+  const targetR = getTargetRadius();
   targetCtx.clearRect(0, 0, W, H);
 
-  const targetR = getTargetRadius();
-
-  // Concentric background rings + dynamic Target Zone ring controlled by Difficulty slider
   const bgRings = [
     { frac: 1.00, col: "#1e293b", stroke: "#334155" },
     { frac: 0.72, col: "#162033", stroke: "#334155" },
@@ -430,7 +514,6 @@ function drawTarget() {
     targetCtx.lineWidth = 1.4;
     targetCtx.stroke();
   }
-  // Dynamic target zone circle (scales with Target Difficulty slider!)
   targetCtx.beginPath();
   targetCtx.arc(cx, cy, maxR * targetR, 0, Math.PI * 2);
   targetCtx.fillStyle = "rgba(52,211,153,0.22)";
@@ -439,13 +522,11 @@ function drawTarget() {
   targetCtx.lineWidth = 2.2;
   targetCtx.stroke();
 
-  // Bullseye center dot
   targetCtx.beginPath();
   targetCtx.arc(cx, cy, 5, 0, Math.PI * 2);
   targetCtx.fillStyle = "#34d399";
   targetCtx.fill();
 
-  // Crosshair trail
   const trailStart = Math.max(0, idx - 16);
   for (let i = trailStart; i < idx; i++) {
     const x1 = cx + Math.cos(angleHistory[i]) * rHistory[i] * maxR;
@@ -458,7 +539,6 @@ function drawTarget() {
     targetCtx.beginPath(); targetCtx.moveTo(x1, y1); targetCtx.lineTo(x2, y2); targetCtx.stroke();
   }
 
-  // Current crosshair
   const r = rHistory[idx];
   const ang = angleHistory[idx];
   const sc = m.traj_score[idx];
@@ -468,7 +548,6 @@ function drawTarget() {
   const inZone = r <= targetR;
   const chCol = inZone ? "#34d399" : (sc > 0 ? "#38bdf8" : "#f59e0b");
 
-  // Glow
   targetCtx.save();
   targetCtx.strokeStyle = chCol;
   targetCtx.lineWidth = 2.6;
@@ -492,31 +571,32 @@ function drawTarget() {
 }
 
 function drawTimeline() {
-  const { s, m } = getCur();
+  const { s, m, modeKey } = getCur();
   const W = timeCtx.canvas.width, H = timeCtx.canvas.height;
   const N = s.t_sec.length;
   timeCtx.clearRect(0, 0, W, H);
 
-  // Shaded ground truth phases
   for (let i = 0; i < N - 1; i++) {
     const x1 = (i / (N - 1)) * W;
     const x2 = ((i + 1) / (N - 1)) * W;
-    if (s.phase[i] === 0) {
+    const cls = classifyPhase(s.phase[i], modeKey, s.has_lr);
+    if (cls === "rest") {
       timeCtx.fillStyle = "rgba(96,165,250,0.16)";
       timeCtx.fillRect(x1, 0, x2 - x1 + 1, H);
-    } else if (s.phase[i] === 1) {
-      timeCtx.fillStyle = "rgba(52,211,153,0.18)";
+    } else if (cls === "target_mi") {
+      timeCtx.fillStyle = "rgba(52,211,153,0.20)";
+      timeCtx.fillRect(x1, 0, x2 - x1 + 1, H);
+    } else if (cls === "other_mi") {
+      timeCtx.fillStyle = "rgba(167,139,250,0.16)";
       timeCtx.fillRect(x1, 0, x2 - x1 + 1, H);
     }
   }
 
-  // Zero line
   timeCtx.strokeStyle = "#475569";
   timeCtx.setLineDash([4, 4]);
   timeCtx.beginPath(); timeCtx.moveTo(0, H / 2); timeCtx.lineTo(W, H / 2); timeCtx.stroke();
   timeCtx.setLineDash([]);
 
-  // Similarity score s(t)
   timeCtx.strokeStyle = "#38bdf8";
   timeCtx.lineWidth = 1.6;
   timeCtx.beginPath();
@@ -527,7 +607,6 @@ function drawTimeline() {
   }
   timeCtx.stroke();
 
-  // Crosshair proximity (1 - 2*r)
   timeCtx.strokeStyle = "#34d399";
   timeCtx.lineWidth = 2.4;
   timeCtx.beginPath();
@@ -539,7 +618,6 @@ function drawTimeline() {
   }
   timeCtx.stroke();
 
-  // Playhead
   const px = (idx / Math.max(1, N - 1)) * W;
   timeCtx.strokeStyle = "#facc15";
   timeCtx.lineWidth = 2;
@@ -547,15 +625,23 @@ function drawTimeline() {
 }
 
 function updateMetrics() {
-  const { s, m } = getCur();
+  const { s, m, modeKey } = getCur();
   const sc = m.traj_score[idx];
   const r = rHistory[idx];
-  const ph = s.phase[idx];
+  const cls = classifyPhase(s.phase[idx], modeKey, s.has_lr);
+  const mlbl = getModeLabel(modeKey, s.has_lr);
 
   const pb = document.getElementById("phaseBadge");
-  if (ph === 1) { pb.textContent = "Ground Truth: MOTOR IMAGERY"; pb.className = "badge mi"; }
-  else if (ph === 0) { pb.textContent = "Ground Truth: REST"; pb.className = "badge rest"; }
-  else { pb.textContent = "Ground Truth: TRANSITION"; pb.className = "badge trans"; }
+  if (cls === "target_mi") { pb.textContent = `Ground Truth: ${mlbl.toUpperCase()}`; pb.className = "badge mi"; }
+  else if (cls === "rest") { pb.textContent = "Ground Truth: REST"; pb.className = "badge rest"; }
+  else if (cls === "other_mi") {
+    const oth = modeKey === "left" ? "RIGHT HAND MI (OFF-TARGET)" : "LEFT HAND MI (OFF-TARGET)";
+    pb.textContent = `Ground Truth: ${oth}`;
+    pb.className = "badge other";
+  } else {
+    pb.textContent = "Ground Truth: TRANSITION";
+    pb.className = "badge trans";
+  }
 
   const db = document.getElementById("driftDirBadge");
   if (sc > 0.05) { db.textContent = "Drifting → TOWARD TARGET"; db.className = "badge mi"; }
@@ -600,6 +686,7 @@ function loop(ts) {
 }
 
 subjSel.addEventListener("change", () => { idx = 0; recomputeDrift(); renderAll(); });
+handSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 methSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 gainSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 diffSlider.addEventListener("input", () => { updateDifficultyLabel(); renderAll(); });
@@ -618,6 +705,6 @@ requestAnimationFrame(loop);
 
 out_path = os.path.join(BASE_DIR, "virtual_space_explorer.html")
 with open(out_path, "w", encoding="utf-8") as f:
-    f.write(HTML_TEMPLATE.replace("__TRAJ_JSON__", TRAJ_JSON))
+    f.write(HTML_TEMPLATE.replace("__UNIFIED_JSON__", UNIFIED_JSON))
 
-print(f"Built self-contained explorer: {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB)")
+print(f"Built unified explorer with Left/Right MI mechanic: {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB)")
