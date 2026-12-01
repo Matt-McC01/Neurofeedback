@@ -1,0 +1,9 @@
+dataset,model,readout,within_sess_auc,cross_run_auc,cross_subj_auc
+"mind (49 ch, Healthy)",A_ROIGrid_NIR2Vec_67ds,Shrinkage_LDA,0.621,0.572,0.542
+"mind (49 ch, Healthy)",A_ROIGrid_NIR2Vec_67ds,Centroid_Mahal,0.579,0.567,0.522
+"mind (49 ch, Healthy)",A_ROIGrid_Random,Shrinkage_LDA,0.611,0.551,0.54
+"mind (49 ch, Healthy)",A_ROIGrid_Random,Centroid_Mahal,0.563,0.537,0.527
+"mind (49 ch, Healthy)",B_CoordTrans_67ds,Shrinkage_LDA,0.531,0.55,0.596
+"mind (49 ch, Healthy)",B_CoordTrans_67ds,Centroid_Mahal,0.486,0.558,0.579
+"mind (49 ch, Healthy)",B_CoordTrans_Random,Shrinkage_LDA,0.537,0.586,0.601
+"mind (49 ch, Healthy)",B_CoordTrans_Random,Centroid_Mahal,0.529,0.592,0.595

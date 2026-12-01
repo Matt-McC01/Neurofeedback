@@ -1,0 +1,9 @@
+dataset,model,readout,pooled_auc,left_auc,right_auc,best_side_auc
+"stroke_bci (28 ch, L/R MI)",A_ROIGrid_NIR2Vec_67ds,Shrinkage_LDA,0.659,0.662,0.642,0.684
+"stroke_bci (28 ch, L/R MI)",A_ROIGrid_NIR2Vec_67ds,Centroid_Mahal,0.653,0.666,0.626,0.692
+"stroke_bci (28 ch, L/R MI)",A_ROIGrid_Random,Shrinkage_LDA,0.709,0.729,0.705,0.754
+"stroke_bci (28 ch, L/R MI)",A_ROIGrid_Random,Centroid_Mahal,0.682,0.69,0.693,0.736
+"stroke_bci (28 ch, L/R MI)",B_CoordTrans_67ds,Shrinkage_LDA,0.592,0.59,0.592,0.621
+"stroke_bci (28 ch, L/R MI)",B_CoordTrans_67ds,Centroid_Mahal,0.574,0.581,0.557,0.606
+"stroke_bci (28 ch, L/R MI)",B_CoordTrans_Random,Shrinkage_LDA,0.608,0.614,0.609,0.649
+"stroke_bci (28 ch, L/R MI)",B_CoordTrans_Random,Centroid_Mahal,0.599,0.614,0.592,0.649
