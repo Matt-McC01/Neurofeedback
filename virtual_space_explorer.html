@@ -162,7 +162,8 @@
   <div class="ctrl-group">
     <label for="sceneSel">Feedback UI:</label>
     <select id="sceneSel">
-      <option value="fire" selected>Hosepipe: Burning Building</option>
+      <option value="archer" selected>Archer: Draw &amp; Shoot (PB)</option>
+      <option value="fire">Hosepipe: Burning Building</option>
       <option value="plant">Hosepipe: Grow Sunflower</option>
       <option value="crosshair">Crosshair &amp; Target</option>
     </select>
@@ -273,6 +274,7 @@ let plantHistory = [];   // Sunflower growth in [0, 1] (starts at 0.05, grows to
 let waterHistory = [];   // Cumulative water delivered (Liters) = sum(pressure * dt)
 let fireWinIdx = -1;     // First timestep where fire hits 0%
 let plantWinIdx = -1;    // First timestep where sunflower hits 100%
+let archerHistory = [];  // Per-step archer state: { state, draw, charge, lastDist, pbDist, newPb, flightProg, shots }
 
 function sigmoidProb(x, x0, k) {
   return 1.0 / (1.0 + Math.exp(-k * (x - x0)));
@@ -350,6 +352,7 @@ function recomputeDrift() {
   fireHistory = [];
   plantHistory = [];
   waterHistory = [];
+  archerHistory = [];
   fireWinIdx = -1;
   plantWinIdx = -1;
 
@@ -359,6 +362,17 @@ function recomputeDrift() {
   let fireLvl = 1.0;
   let plantLvl = 0.06;
   let totalWaterL = 0.0;
+
+  // Archer trial state machine:
+  // Draws during target_mi (accumulating charge = sum(pressure * dt));
+  // Releases arrow at end of MI trial -> distance proportional to total charge!
+  let aCharge = 0.0;
+  let aLastDist = 0.0;
+  let aPbDist = 0.0;
+  let aNewPb = false;
+  let aFlightSteps = 99;
+  let aShots = 0;
+  let prevTargetMi = false;
 
   // Threshold scales with Target Difficulty (1=easy 0.35 -> 10=hard 0.80)
   // Top flat of the sigmoid (0.80 - 1.00) ALWAYS hits the target cleanly!
@@ -375,9 +389,8 @@ function recomputeDrift() {
     power = power + alpha * (pMi - power);
 
     // Water volume delivered = Pressure (signal strength) * Time!
-    // Higher pressure puts out the fire / grows the sunflower proportionally faster.
     if (power >= reachThresh) {
-      const flowRate = power * 1.8; // Liters/sec proportional to signal strength
+      const flowRate = power * 1.8;
       if (fireLvl > 0.0) {
         totalWaterL += flowRate;
         fireLvl = Math.max(0.0, fireLvl - 0.022 * flowRate);
@@ -388,9 +401,51 @@ function recomputeDrift() {
         if (plantLvl === 1.0 && plantWinIdx === -1) plantWinIdx = i;
       }
     } else {
-      // Only gentle ember flare if not already completely extinguished!
       if (fireLvl > 0.0) fireLvl = Math.min(1.0, fireLvl + 0.0025);
     }
+
+    // Archer draw & release logic (uses ground-truth MI trial block or sustained draw)
+    const cls = classifyPhase(s.phase[i], modeKey, s.has_lr);
+    const isDrawing = (cls === "target_mi");
+    let aState = "rest";
+    if (isDrawing) {
+      aState = "drawing";
+      aNewPb = false;
+      aFlightSteps = 99;
+      // Accumulate bow energy = signal strength (power) x time!
+      // Harder difficulty requires stronger signal to add full charge
+      const effPull = Math.max(0.0, (power - (reachThresh * 0.45)) / (1.0 - reachThresh * 0.45 + 0.05));
+      aCharge = Math.min(18.0, aCharge + effPull * 1.15);
+    } else if (prevTargetMi && aCharge > 0.15) {
+      // Trial ended -> RELEASE ARROW! Distance (meters) = 15m base + charge * 8.5m (up to ~140m!)
+      aState = "flying";
+      aLastDist = Math.round(12 + Math.min(135, aCharge * 9.5));
+      aShots++;
+      if (aLastDist > aPbDist) {
+        aPbDist = aLastDist;
+        aNewPb = true;
+      } else {
+        aNewPb = false;
+      }
+      aCharge = 0.0;
+      aFlightSteps = 0;
+    } else {
+      aFlightSteps++;
+      aState = aFlightSteps <= 3 ? "flying" : "rest";
+      if (aFlightSteps > 3) aCharge = Math.max(0.0, aCharge * 0.85);
+    }
+    prevTargetMi = isDrawing;
+
+    archerHistory.push({
+      state: aState,
+      draw: isDrawing ? power : 0.0,
+      charge: aCharge,
+      lastDist: aLastDist,
+      pbDist: aPbDist,
+      newPb: aNewPb,
+      flightStep: aFlightSteps,
+      shots: aShots,
+    });
 
     const orth = m.traj_xy[i][1];
     ang += 0.06 * Math.tanh(orth);
@@ -966,8 +1021,219 @@ function drawHosepipeScene(mode) {
   }
 }
 
+function drawArcherScene() {
+  const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
+  const ah = archerHistory[idx];
+  const groundY = H - 54;
+  const maxMeters = 150;
+  const startX = 68;
+  const rangeW = W - startX - 24;
+  const mToX = (m) => startX + (Math.min(maxMeters, Math.max(0, m)) / maxMeters) * rangeW;
+
+  targetCtx.clearRect(0, 0, W, H);
+
+  // Dusk archery range sky
+  const bg = targetCtx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#0b132b");
+  bg.addColorStop(0.65, "#1c2541");
+  bg.addColorStop(1, "#1e293b");
+  targetCtx.fillStyle = bg;
+  targetCtx.fillRect(0, 0, W, H);
+
+  // Distant hills
+  targetCtx.fillStyle = "#142634";
+  targetCtx.beginPath();
+  targetCtx.moveTo(0, groundY);
+  targetCtx.quadraticCurveTo(W * 0.3, groundY - 46, W * 0.62, groundY - 18);
+  targetCtx.quadraticCurveTo(W * 0.85, groundY - 42, W, groundY - 12);
+  targetCtx.lineTo(W, groundY);
+  targetCtx.closePath();
+  targetCtx.fill();
+
+  // Grassy range field
+  targetCtx.fillStyle = "#143528";
+  targetCtx.fillRect(0, groundY, W, H - groundY);
+  targetCtx.strokeStyle = "#22c55e";
+  targetCtx.lineWidth = 1.5;
+  targetCtx.beginPath(); targetCtx.moveTo(0, groundY); targetCtx.lineTo(W, groundY); targetCtx.stroke();
+
+  // Distance markers (25m, 50m, 75m, 100m, 125m, 150m)
+  targetCtx.fillStyle = "#94a3b8";
+  targetCtx.font = "10px sans-serif";
+  targetCtx.textAlign = "center";
+  for (let dist = 25; dist <= 150; dist += 25) {
+    const mx = mToX(dist);
+    targetCtx.strokeStyle = "rgba(148,163,184,0.35)";
+    targetCtx.beginPath(); targetCtx.moveTo(mx, groundY); targetCtx.lineTo(mx, groundY + 8); targetCtx.stroke();
+    targetCtx.fillText(`${dist}m`, mx, groundY + 20);
+  }
+  targetCtx.textAlign = "left";
+
+  // Personal Best (PB) Gold Flag on the range!
+  if (ah.pbDist > 0) {
+    const pbX = mToX(ah.pbDist);
+    targetCtx.strokeStyle = "#facc15";
+    targetCtx.lineWidth = 2;
+    targetCtx.beginPath(); targetCtx.moveTo(pbX, groundY); targetCtx.lineTo(pbX, groundY - 38); targetCtx.stroke();
+    targetCtx.fillStyle = "#facc15";
+    targetCtx.beginPath();
+    targetCtx.moveTo(pbX, groundY - 38);
+    targetCtx.lineTo(pbX + 22, groundY - 31);
+    targetCtx.lineTo(pbX, groundY - 24);
+    targetCtx.closePath();
+    targetCtx.fill();
+    targetCtx.fillStyle = "#facc15";
+    targetCtx.font = "700 10px sans-serif";
+    targetCtx.fillText(`PB ${ah.pbDist}m`, pbX - 14, groundY - 44);
+  }
+
+  // Draw Archer silhouette on left
+  const ax = 44, ay = groundY;
+  const drawPull = ah.state === "drawing" ? ah.draw : 0.0;
+  const chargeNorm = Math.min(1.0, ah.charge / 14.0);
+
+  // Body & legs
+  targetCtx.strokeStyle = "#e2e8f0";
+  targetCtx.lineWidth = 4;
+  targetCtx.lineCap = "round";
+  targetCtx.beginPath();
+  targetCtx.moveTo(ax - 8, ay); targetCtx.lineTo(ax, ay - 26); targetCtx.lineTo(ax + 10, ay); // legs
+  targetCtx.moveTo(ax, ay - 26); targetCtx.lineTo(ax, ay - 52); // torso
+  targetCtx.stroke();
+  // Head
+  targetCtx.fillStyle = "#e2e8f0";
+  targetCtx.beginPath(); targetCtx.arc(ax, ay - 60, 7, 0, Math.PI * 2); targetCtx.fill();
+
+  // Bow & Arms angled slightly up (~28 deg)
+  const bowX = ax + 22, bowY = ay - 50;
+  const pullBack = 4 + drawPull * 22;
+  // Front arm holding bow
+  targetCtx.strokeStyle = "#cbd5e1"; targetCtx.lineWidth = 3.2;
+  targetCtx.beginPath(); targetCtx.moveTo(ax, ay - 48); targetCtx.lineTo(bowX, bowY); targetCtx.stroke();
+  // Rear arm pulling bowstring back
+  targetCtx.beginPath(); targetCtx.moveTo(ax, ay - 48); targetCtx.lineTo(bowX - pullBack, bowY + 4); targetCtx.stroke();
+
+  // Curved wooden bow (flexes more as drawPull increases!)
+  const bowFlex = drawPull * 7;
+  targetCtx.save();
+  targetCtx.strokeStyle = chargeNorm > 0.5 ? "#f59e0b" : "#d97706";
+  targetCtx.lineWidth = 3.5;
+  if (ah.state === "drawing") {
+    targetCtx.shadowColor = "#facc15";
+    targetCtx.shadowBlur = 12 * chargeNorm;
+  }
+  targetCtx.beginPath();
+  targetCtx.moveTo(bowX - 6 - bowFlex, bowY - 22);
+  targetCtx.quadraticCurveTo(bowX + 12, bowY - 4, bowX + 2 - bowFlex, bowY + 20);
+  targetCtx.stroke();
+  targetCtx.restore();
+
+  // Bowstring pulled back by rear hand
+  targetCtx.strokeStyle = "#94a3b8";
+  targetCtx.lineWidth = 1.4;
+  targetCtx.beginPath();
+  targetCtx.moveTo(bowX - 6 - bowFlex, bowY - 22);
+  targetCtx.lineTo(bowX - pullBack, bowY + 4);
+  targetCtx.lineTo(bowX + 2 - bowFlex, bowY + 20);
+  targetCtx.stroke();
+
+  // Arrow nocked on bow while drawing!
+  if (ah.state === "drawing") {
+    targetCtx.strokeStyle = "#38bdf8";
+    targetCtx.lineWidth = 2.4;
+    targetCtx.beginPath();
+    targetCtx.moveTo(bowX - pullBack, bowY + 4);
+    targetCtx.lineTo(bowX + 22 - pullBack * 0.4, bowY - 10);
+    targetCtx.stroke();
+    // Glowing arrowhead
+    targetCtx.fillStyle = "#34d399";
+    targetCtx.beginPath();
+    targetCtx.arc(bowX + 22 - pullBack * 0.4, bowY - 10, 3.5, 0, Math.PI * 2);
+    targetCtx.fill();
+
+    // Charge meter bar above archer
+    const barW = 130, barH = 10;
+    targetCtx.fillStyle = "#0f172a";
+    targetCtx.fillRect(14, 72, barW, barH);
+    targetCtx.fillStyle = chargeNorm > 0.6 ? "#34d399" : "#38bdf8";
+    targetCtx.fillRect(14, 72, barW * chargeNorm, barH);
+    targetCtx.strokeStyle = "#475569";
+    targetCtx.strokeRect(14, 72, barW, barH);
+    targetCtx.fillStyle = "#e2e8f0"; targetCtx.font = "600 10.5px sans-serif";
+    targetCtx.fillText(`Bow Charge (Power × Time): ${Math.round(chargeNorm * 100)}%`, 14, 67);
+  }
+
+  // Arrow in flight OR planted in the ground after release!
+  if (ah.lastDist > 0) {
+    const landX = mToX(ah.lastDist);
+    const arcPeakY = Math.max(36, groundY - 45 - (ah.lastDist / maxMeters) * 185);
+    const ctrlX = 0.5 * (bowX + landX);
+
+    // Faint flight trajectory arc
+    targetCtx.strokeStyle = ah.newPb ? "rgba(250,204,21,0.55)" : "rgba(56,189,248,0.40)";
+    targetCtx.setLineDash([5, 5]);
+    targetCtx.lineWidth = 1.8;
+    targetCtx.beginPath();
+    targetCtx.moveTo(bowX + 6, bowY - 4);
+    targetCtx.quadraticCurveTo(ctrlX, arcPeakY, landX, groundY - 2);
+    targetCtx.stroke();
+    targetCtx.setLineDash([]);
+
+    if (ah.state === "flying" && ah.flightStep <= 2) {
+      // Animated arrow soaring along the parabola!
+      const t = Math.min(1.0, (ah.flightStep * 0.38) + ((animTick % 16) / 42));
+      const x0 = bowX + 6, y0 = bowY - 4;
+      const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ctrlX + t * t * landX;
+      const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * arcPeakY + t * t * (groundY - 2);
+      const dx = 2 * (1 - t) * (ctrlX - x0) + 2 * t * (landX - ctrlX);
+      const dy = 2 * (1 - t) * (arcPeakY - y0) + 2 * t * (groundY - 2 - arcPeakY);
+      const ang = Math.atan2(dy, dx);
+      targetCtx.save();
+      targetCtx.translate(px, py);
+      targetCtx.rotate(ang);
+      targetCtx.strokeStyle = "#facc15"; targetCtx.lineWidth = 2.6;
+      targetCtx.beginPath(); targetCtx.moveTo(-16, 0); targetCtx.lineTo(8, 0); targetCtx.stroke();
+      targetCtx.fillStyle = "#34d399";
+      targetCtx.beginPath(); targetCtx.moveTo(12, 0); targetCtx.lineTo(5, -4); targetCtx.lineTo(5, 4); targetCtx.closePath(); targetCtx.fill();
+      targetCtx.restore();
+    } else {
+      // Arrow planted into the turf at landX!
+      targetCtx.strokeStyle = ah.newPb ? "#facc15" : "#38bdf8";
+      targetCtx.lineWidth = 2.4;
+      targetCtx.beginPath();
+      targetCtx.moveTo(landX, groundY);
+      targetCtx.lineTo(landX - 14, groundY - 18);
+      targetCtx.stroke();
+      targetCtx.fillStyle = "#e2e8f0";
+      targetCtx.font = "700 11px sans-serif";
+      targetCtx.fillText(`${ah.lastDist}m`, landX - 12, groundY - 22);
+    }
+  }
+
+  // Top-left HUD
+  targetCtx.fillStyle = "#facc15"; targetCtx.font = "700 12.5px sans-serif";
+  targetCtx.fillText(`Personal Best: ${ah.pbDist > 0 ? ah.pbDist + " m" : "—"}`, 14, 24);
+  targetCtx.fillStyle = "#38bdf8"; targetCtx.font = "600 11.5px sans-serif";
+  targetCtx.fillText(`Last Shot: ${ah.lastDist > 0 ? ah.lastDist + " m" : "Draw during MI..."}  (Shots: ${ah.shots})`, 14, 42);
+
+  if (ah.newPb && ah.state === "flying") {
+    targetCtx.save();
+    targetCtx.textAlign = "center";
+    targetCtx.fillStyle = "#facc15";
+    targetCtx.font = "700 16px sans-serif";
+    targetCtx.shadowColor = "#f59e0b";
+    targetCtx.shadowBlur = 12;
+    targetCtx.fillText(`NEW PERSONAL BEST: ${ah.pbDist} m!`, W / 2, 110);
+    targetCtx.restore();
+  }
+}
+
 function drawTarget() {
   const scMode = sceneSel.value;
+  if (scMode === "archer") {
+    drawArcherScene();
+    return;
+  }
   if (scMode === "fire" || scMode === "plant") {
     drawHosepipeScene(scMode);
     return;
@@ -1130,7 +1396,20 @@ function updateMetrics() {
   const db = document.getElementById("driftDirBadge");
   const scMode = sceneSel.value;
   const fTitle = document.getElementById("feedbackTitle");
-  if (scMode === "fire") {
+  if (scMode === "archer") {
+    fTitle.textContent = "3. Archer Neurofeedback — Draw & Shoot (Personal Best)";
+    const ah = archerHistory[idx];
+    if (ah.state === "drawing") {
+      db.textContent = `DRAWING BOW (${Math.round(ah.draw * 100)}% Pull)`;
+      db.className = "badge mi";
+    } else if (ah.state === "flying") {
+      db.textContent = ah.newPb ? `NEW PB: ${ah.pbDist} m!` : `LOOSE! Shot: ${ah.lastDist} m`;
+      db.className = "badge trans";
+    } else {
+      db.textContent = `Resting (PB: ${ah.pbDist} m)`;
+      db.className = "badge rest";
+    }
+  } else if (scMode === "fire") {
     fTitle.textContent = "3. Hosepipe Neurofeedback — Put Out the Fire";
     const diffNum = parseInt(diffSlider.value, 10);
     const hit = powerHistory[idx] >= (0.30 + 0.05 * diffNum);
