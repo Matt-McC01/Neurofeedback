@@ -223,8 +223,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:85px" />
   </div>
   <div class="ctrl-group">
-    <label for="sigSlider">Sigmoid Steepness k: <span id="sigVal">2.2</span></label>
-    <input id="sigSlider" type="range" min="0.6" max="5.0" step="0.2" value="2.2" style="width:85px" />
+    <label for="sigSlider">Sigmoid k: <span id="sigVal">2.2</span></label>
+    <input id="sigSlider" type="range" min="0.6" max="5.0" step="0.2" value="2.2" style="width:75px" />
+  </div>
+  <div class="ctrl-group">
+    <label for="shiftSlider">Sigmoid Shift x₀: <span id="shiftVal">0.00</span></label>
+    <input id="shiftSlider" type="range" min="-1.5" max="1.5" step="0.1" value="0.0" style="width:85px" title="Negative (Left) = Easier to reach MI plateau; Positive (Right) = Harder" />
   </div>
   <div class="ctrl-group">
     <label for="diffSlider">Target Difficulty: <span id="diffVal">Medium (r=0.35)</span></label>
@@ -291,6 +295,8 @@ const gainSlider = document.getElementById("gainSlider");
 const gainVal = document.getElementById("gainVal");
 const sigSlider = document.getElementById("sigSlider");
 const sigVal = document.getElementById("sigVal");
+const shiftSlider = document.getElementById("shiftSlider");
+const shiftVal = document.getElementById("shiftVal");
 const diffSlider = document.getElementById("diffSlider");
 const diffVal = document.getElementById("diffVal");
 const ttzThreshLbl = document.getElementById("ttzThreshLbl");
@@ -382,9 +388,11 @@ function recomputeDrift() {
   const { s, m, modeKey } = getCur();
   const gain = parseFloat(gainSlider.value);
   const kSig = parseFloat(sigSlider.value);
+  const xShift = parseFloat(shiftSlider.value);
   gainVal.textContent = gain.toFixed(2);
   sigVal.textContent = kSig.toFixed(1);
-  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]);
+  shiftVal.textContent = (xShift > 0 ? "+" : "") + xShift.toFixed(1);
+  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]) + xShift;
 
   rHistory = [];
   angleHistory = [];
@@ -680,7 +688,8 @@ function drawSigmoid() {
   const padL = 42, padR = 20, padT = 26, padB = 38;
   const lim = 3.0;
   const kSig = parseFloat(sigSlider.value);
-  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]);
+  const xShift = parseFloat(shiftSlider.value);
+  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]) + xShift;
 
   const tx = (x) => padL + ((x + lim) / (2 * lim)) * (W - padL - padR);
   const ty = (p) => H - padB - p * (H - padT - padB);
@@ -1777,6 +1786,7 @@ methSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 sceneSel.addEventListener("change", () => { renderAll(); });
 gainSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 sigSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
+shiftSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 diffSlider.addEventListener("input", () => { updateDifficultyLabel(); recomputeDrift(); renderAll(); });
 scrubber.addEventListener("input", () => { idx = parseInt(scrubber.value, 10); renderAll(); });
 playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; });
