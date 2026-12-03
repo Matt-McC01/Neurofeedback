@@ -198,6 +198,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <option value="1_Canonical_ROI">Canonical ROI (mind only)</option>
     </select>
   </div>
+  <div class="ctrl-group">
+    <label for="sceneSel">Feedback UI:</label>
+    <select id="sceneSel">
+      <option value="crosshair">Crosshair &amp; Target</option>
+      <option value="fire" selected>Hosepipe: Put Out Fire</option>
+      <option value="plant">Hosepipe: Water Plant</option>
+    </select>
+  </div>
   <button id="playBtn" class="primary">Pause</button>
   <button id="resetBtn">Reset</button>
   <div class="ctrl-group">
@@ -239,8 +247,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </div>
   <div class="card">
     <div class="card-header">
-      <span class="card-title">3. Continuous Graded Target &amp; Crosshair</span>
-      <span id="driftDirBadge" class="badge">Drift: —</span>
+      <span id="feedbackTitle" class="card-title">3. Hosepipe Neurofeedback — Put Out the Fire</span>
+      <span id="driftDirBadge" class="badge">Power: —</span>
     </div>
     <canvas id="targetCanvas" width="440" height="360"></canvas>
   </div>
@@ -273,6 +281,7 @@ const TRAJ_DATA = __UNIFIED_JSON__;
 const subjSel = document.getElementById("subjSel");
 const handSel = document.getElementById("handSel");
 const methSel = document.getElementById("methSel");
+const sceneSel = document.getElementById("sceneSel");
 const playBtn = document.getElementById("playBtn");
 const resetBtn = document.getElementById("resetBtn");
 const speedSel = document.getElementById("speedSel");
@@ -293,9 +302,13 @@ const timeCtx = document.getElementById("timelineCanvas").getContext("2d");
 let playing = true;
 let idx = 0;
 let lastFrame = 0;
+let animTick = 0;
 let rHistory = [];
 let angleHistory = [];
 let probHistory = [];
+let powerHistory = [];   // Smooth hose pressure in [0, 1]
+let fireHistory = [];    // Fire intensity in [0, 1] (starts at 0.85, drops toward 0 when hit!)
+let plantHistory = [];   // Plant growth in [0, 1] (starts at 0.15, grows toward 1 when watered!)
 
 function sigmoidProb(x, x0, k) {
   return 1.0 / (1.0 + Math.exp(-k * (x - x0)));
@@ -369,18 +382,45 @@ function recomputeDrift() {
   rHistory = [];
   angleHistory = [];
   probHistory = [];
+  powerHistory = [];
+  fireHistory = [];
+  plantHistory = [];
   let r = 0.55;
   let ang = -Math.PI / 4;
+  let power = 0.25;
+  let fireLvl = 0.85;
+  let plantLvl = 0.12;
+  // Minimum hose power needed to reach target scales with Difficulty slider (1=easy 0.35 -> 10=hard 0.80)
+  const diffNum = parseInt(diffSlider.value, 10);
+  const reachThresh = 0.30 + 0.05 * diffNum;
+
   for (let i = 0; i < m.traj_xy.length; i++) {
     const x1d = m.traj_xy[i][0];
     const pMi = sigmoidProb(x1d, x0, kSig);
     const sc = 2.0 * pMi - 1.0; // Sigmoid-driven drift in [-1, +1]
     r = Math.max(0.04, Math.min(0.96, r - gain * sc));
+    // Smooth hose water pressure follows sigmoid P(MI) with drift gain as responsiveness
+    const alpha = Math.min(0.65, gain * 2.2);
+    power = power + alpha * (pMi - power);
+    // When water stream reaches target (power >= reachThresh), extinguish fire / grow plant!
+    if (power >= reachThresh) {
+      const excess = (power - reachThresh) / (1.0 - reachThresh + 0.05);
+      fireLvl = Math.max(0.0, fireLvl - (0.018 + 0.025 * excess));
+      plantLvl = Math.min(1.0, plantLvl + (0.015 + 0.022 * excess));
+    } else {
+      // Gentle ember recovery / slight wilting when resting
+      fireLvl = Math.min(0.95, fireLvl + 0.004);
+      plantLvl = Math.max(0.10, plantLvl - 0.002);
+    }
+
     const orth = m.traj_xy[i][1];
     ang += 0.06 * Math.tanh(orth);
     rHistory.push(r);
     angleHistory.push(ang);
     probHistory.push(pMi);
+    powerHistory.push(power);
+    fireHistory.push(fireLvl);
+    plantHistory.push(plantLvl);
   }
   scrubber.max = Math.max(0, s.t_sec.length - 1);
   document.getElementById("maxTimeLbl").textContent = Math.round(s.t_sec[s.t_sec.length - 1]) + " s";
@@ -593,7 +633,214 @@ function drawSigmoid() {
   sigCtx.fillText("Solidly MI (Flat) →", W - 115, H - 12);
 }
 
+function drawHosepipeScene(mode) {
+  const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
+  const power = powerHistory[idx];
+  const diffNum = parseInt(diffSlider.value, 10);
+  const reachThresh = 0.30 + 0.05 * diffNum;
+  const hitting = power >= reachThresh;
+  const groundY = H - 56;
+
+  targetCtx.clearRect(0, 0, W, H);
+
+  // Night-sky / garden backdrop gradient
+  const bg = targetCtx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, mode === "fire" ? "#0f172a" : "#0c1e2e");
+  bg.addColorStop(1, "#1e293b");
+  targetCtx.fillStyle = bg;
+  targetCtx.fillRect(0, 0, W, H);
+
+  // Ground strip
+  targetCtx.fillStyle = mode === "fire" ? "#1f2937" : "#143026";
+  targetCtx.fillRect(0, groundY, W, H - groundY);
+  targetCtx.strokeStyle = "#334155";
+  targetCtx.lineWidth = 1.5;
+  targetCtx.beginPath(); targetCtx.moveTo(0, groundY); targetCtx.lineTo(W, groundY); targetCtx.stroke();
+
+  // Hose & Nozzle on left
+  const nozX = 72, nozY = groundY - 44;
+  targetCtx.strokeStyle = "#22c55e";
+  targetCtx.lineWidth = 10;
+  targetCtx.lineCap = "round";
+  targetCtx.beginPath();
+  targetCtx.moveTo(0, groundY - 8);
+  targetCtx.quadraticCurveTo(32, groundY - 8, nozX - 14, nozY + 6);
+  targetCtx.stroke();
+
+  // Brass/metal nozzle angled upward
+  targetCtx.save();
+  targetCtx.translate(nozX - 14, nozY + 6);
+  targetCtx.rotate(-0.42);
+  targetCtx.fillStyle = "#94a3b8";
+  targetCtx.fillRect(0, -6, 22, 12);
+  targetCtx.fillStyle = "#f59e0b";
+  targetCtx.fillRect(20, -4.5, 9, 9);
+  targetCtx.restore();
+
+  // Target X position scales with Target Difficulty (farther right = harder!)
+  const minTargetX = 185, maxTargetX = W - 70;
+  const targetX = minTargetX + ((diffNum - 1) / 9) * (maxTargetX - minTargetX);
+
+  // Water stream landing X driven continuously by hose power [0..1]
+  const minLandX = nozX + 26;
+  const maxLandX = maxTargetX + 25;
+  const landX = minLandX + (power / Math.max(reachThresh, 0.01)) * (targetX - minLandX);
+  const clampedLandX = Math.min(W - 18, Math.max(minLandX, landX));
+  const peakY = nozY - 18 - power * 145;
+
+  // Draw parabolic water stream + animated droplets
+  const ctrlX = 0.5 * (nozX + 10 + clampedLandX);
+  const ctrlY = peakY;
+  targetCtx.save();
+  targetCtx.strokeStyle = hitting ? "#38bdf8" : "rgba(56, 189, 248, 0.72)";
+  targetCtx.lineWidth = 3.5 + power * 6.5;
+  targetCtx.shadowColor = "#38bdf8";
+  targetCtx.shadowBlur = hitting ? 14 : 5;
+  targetCtx.beginPath();
+  targetCtx.moveTo(nozX + 12, nozY - 4);
+  targetCtx.quadraticCurveTo(ctrlX, ctrlY, clampedLandX, groundY - (hitting ? 28 : 4));
+  targetCtx.stroke();
+  targetCtx.restore();
+
+  // Animated water droplets along the curve
+  for (let k = 0; k < 10; k++) {
+    const t = ((k / 10) + (animTick * 0.045)) % 1.0;
+    const x0 = nozX + 12, y0 = nozY - 4;
+    const x2 = clampedLandX, y2 = groundY - (hitting ? 28 : 4);
+    const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ctrlX + t * t * x2;
+    const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * ctrlY + t * t * y2;
+    targetCtx.fillStyle = "#bae6fd";
+    targetCtx.beginPath();
+    targetCtx.arc(px, py + Math.sin(k + animTick * 0.3) * 2.5, 2.2 + power * 2.0, 0, Math.PI * 2);
+    targetCtx.fill();
+  }
+
+  // Splash droplets at landing point
+  for (let s = 0; s < 6; s++) {
+    const ang = -Math.PI * (0.15 + 0.7 * ((s + (animTick * 0.2)) % 6) / 6);
+    const rad = 6 + ((animTick * 2 + s * 5) % 16);
+    targetCtx.fillStyle = hitting ? "rgba(186,230,253,0.85)" : "rgba(148,163,184,0.5)";
+    targetCtx.beginPath();
+    targetCtx.arc(clampedLandX + Math.cos(ang) * rad, groundY - 12 + Math.sin(ang) * rad, 2.2, 0, Math.PI * 2);
+    targetCtx.fill();
+  }
+
+  if (mode === "fire") {
+    const fireLvl = fireHistory[idx];
+    // Campfire logs
+    targetCtx.fillStyle = "#78350f";
+    targetCtx.fillRect(targetX - 24, groundY - 9, 48, 9);
+    targetCtx.fillStyle = "#92400e";
+    targetCtx.fillRect(targetX - 18, groundY - 14, 36, 7);
+
+    // Flickering layered flames scaled by fireLvl
+    if (fireLvl > 0.02) {
+      const fH = 18 + fireLvl * 115;
+      const fW = 14 + fireLvl * 32;
+      const flick = Math.sin(animTick * 0.45) * 6 * fireLvl;
+
+      // Outer orange flame
+      targetCtx.save();
+      targetCtx.fillStyle = "rgba(249, 115, 22, 0.88)";
+      targetCtx.shadowColor = "#f97316";
+      targetCtx.shadowBlur = 18 * fireLvl;
+      targetCtx.beginPath();
+      targetCtx.moveTo(targetX - fW, groundY - 10);
+      targetCtx.quadraticCurveTo(targetX - fW * 0.6, groundY - fH * 0.65, targetX + flick, groundY - fH);
+      targetCtx.quadraticCurveTo(targetX + fW * 0.6, groundY - fH * 0.65, targetX + fW, groundY - 10);
+      targetCtx.closePath();
+      targetCtx.fill();
+
+      // Inner yellow core
+      targetCtx.fillStyle = "rgba(250, 204, 21, 0.92)";
+      targetCtx.beginPath();
+      targetCtx.moveTo(targetX - fW * 0.55, groundY - 10);
+      targetCtx.quadraticCurveTo(targetX - fW * 0.3, groundY - fH * 0.42, targetX - flick * 0.5, groundY - fH * 0.68);
+      targetCtx.quadraticCurveTo(targetX + fW * 0.3, groundY - fH * 0.42, targetX + fW * 0.55, groundY - 10);
+      targetCtx.closePath();
+      targetCtx.fill();
+      targetCtx.restore();
+    }
+    // Steam puffs when water hits fire!
+    if (hitting) {
+      for (let st = 0; st < 4; st++) {
+        const sy = groundY - 35 - ((animTick * 1.8 + st * 22) % 80);
+        const sx = targetX + Math.sin(animTick * 0.15 + st * 2) * 14;
+        targetCtx.fillStyle = "rgba(226, 232, 240, 0.32)";
+        targetCtx.beginPath(); targetCtx.arc(sx, sy, 8 + st * 2.5, 0, Math.PI * 2); targetCtx.fill();
+      }
+    }
+    // Status HUD bar at top
+    targetCtx.fillStyle = "#e2e8f0"; targetCtx.font = "600 12px sans-serif";
+    targetCtx.fillText(`Fire Remaining: ${Math.round(fireLvl * 100)}%`, 16, 24);
+    targetCtx.fillStyle = "#38bdf8";
+    targetCtx.fillText(`Hose Power: ${Math.round(power * 100)}% (Need ${Math.round(reachThresh * 100)}%)`, 16, 44);
+  } else {
+    // PLANT GROWTH SCENE
+    const growth = plantHistory[idx];
+    // Terracotta pot
+    targetCtx.fillStyle = "#c2410c";
+    targetCtx.beginPath();
+    targetCtx.moveTo(targetX - 24, groundY - 34);
+    targetCtx.lineTo(targetX + 24, groundY - 34);
+    targetCtx.lineTo(targetX + 18, groundY);
+    targetCtx.lineTo(targetX - 18, groundY);
+    targetCtx.closePath();
+    targetCtx.fill();
+    targetCtx.fillStyle = "#ea580c";
+    targetCtx.fillRect(targetX - 27, groundY - 40, 54, 8);
+
+    // Growing green stem
+    const stemH = 14 + growth * 145;
+    const sway = Math.sin(animTick * 0.12) * 5 * growth;
+    const topX = targetX + sway;
+    const topY = groundY - 40 - stemH;
+
+    targetCtx.strokeStyle = "#22c55e";
+    targetCtx.lineWidth = 4 + growth * 3;
+    targetCtx.lineCap = "round";
+    targetCtx.beginPath();
+    targetCtx.moveTo(targetX, groundY - 40);
+    targetCtx.quadraticCurveTo(targetX + sway * 0.4, groundY - 40 - stemH * 0.5, topX, topY);
+    targetCtx.stroke();
+
+    // Leaves unfurl as growth increases
+    if (growth > 0.22) {
+      const lScale = Math.min(1, (growth - 0.22) / 0.4);
+      targetCtx.fillStyle = "#34d399";
+      targetCtx.beginPath();
+      targetCtx.ellipse(targetX - 14 * lScale, groundY - 40 - stemH * 0.42, 16 * lScale, 7 * lScale, -0.45, 0, Math.PI * 2);
+      targetCtx.fill();
+      targetCtx.beginPath();
+      targetCtx.ellipse(targetX + 14 * lScale, groundY - 40 - stemH * 0.58, 16 * lScale, 7 * lScale, 0.45, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+    // Blooming flower at top when growth > 0.55!
+    if (growth > 0.52) {
+      const bScale = Math.min(1, (growth - 0.52) / 0.42);
+      for (let p = 0; p < 6; p++) {
+        const a = (p / 6) * Math.PI * 2 + animTick * 0.02;
+        targetCtx.fillStyle = "#f472b6";
+        targetCtx.beginPath();
+        targetCtx.ellipse(topX + Math.cos(a) * 11 * bScale, topY + Math.sin(a) * 11 * bScale, 9 * bScale, 6 * bScale, a, 0, Math.PI * 2);
+        targetCtx.fill();
+      }
+      targetCtx.fillStyle = "#facc15";
+      targetCtx.beginPath(); targetCtx.arc(topX, topY, 7 * bScale, 0, Math.PI * 2); targetCtx.fill();
+    }
+    targetCtx.fillStyle = "#34d399"; targetCtx.font = "600 12px sans-serif";
+    targetCtx.fillText(`Plant Growth: ${Math.round(growth * 100)}%`, 16, 24);
+    targetCtx.fillStyle = "#38bdf8";
+    targetCtx.fillText(`Hose Power: ${Math.round(power * 100)}% (Need ${Math.round(reachThresh * 100)}%)`, 16, 44);
+  }
+}
+
 function drawTarget() {
+  const scMode = sceneSel.value;
+  if (scMode === "fire" || scMode === "plant") {
+    drawHosepipeScene(scMode);
+    return;
+  }
   const { m } = getCur();
   const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
   const cx = W / 2, cy = H / 2;
@@ -750,9 +997,26 @@ function updateMetrics() {
   }
 
   const db = document.getElementById("driftDirBadge");
-  if (sc > 0.05) { db.textContent = "Drifting → TOWARD TARGET"; db.className = "badge mi"; }
-  else if (sc < -0.05) { db.textContent = "Drifting ← AWAY FROM TARGET"; db.className = "badge rest"; }
-  else { db.textContent = "Drift: NEUTRAL"; db.className = "badge trans"; }
+  const scMode = sceneSel.value;
+  const fTitle = document.getElementById("feedbackTitle");
+  if (scMode === "fire") {
+    fTitle.textContent = "3. Hosepipe Neurofeedback — Put Out the Fire";
+    const diffNum = parseInt(diffSlider.value, 10);
+    const hit = powerHistory[idx] >= (0.30 + 0.05 * diffNum);
+    db.textContent = hit ? "HITTING FIRE! (Extinguishing)" : "Stream Short (Increase MI)";
+    db.className = hit ? "badge mi" : "badge rest";
+  } else if (scMode === "plant") {
+    fTitle.textContent = "3. Hosepipe Neurofeedback — Water the Plant";
+    const diffNum = parseInt(diffSlider.value, 10);
+    const hit = powerHistory[idx] >= (0.30 + 0.05 * diffNum);
+    db.textContent = hit ? "WATERING PLANT! (Growing)" : "Stream Short (Increase MI)";
+    db.className = hit ? "badge mi" : "badge rest";
+  } else {
+    fTitle.textContent = "3. Continuous Graded Target & Crosshair";
+    if (sc > 0.05) { db.textContent = "Drifting → TOWARD TARGET"; db.className = "badge mi"; }
+    else if (sc < -0.05) { db.textContent = "Drifting ← AWAY FROM TARGET"; db.className = "badge rest"; }
+    else { db.textContent = "Drift: NEUTRAL"; db.className = "badge trans"; }
+  }
 
   document.getElementById("timeLabel").textContent = `t = ${s.t_sec[idx].toFixed(1)} s`;
   document.getElementById("mScore").textContent = (sc >= 0 ? "+" : "") + sc.toFixed(2);
@@ -780,6 +1044,7 @@ function renderAll() {
 }
 
 function loop(ts) {
+  animTick++;
   if (playing) {
     const stepMs = 450 / parseFloat(speedSel.value);
     if (ts - lastFrame >= stepMs) {
@@ -787,6 +1052,9 @@ function loop(ts) {
       const N = getCur().s.t_sec.length;
       idx = (idx + 1) % N;
       renderAll();
+    } else if (sceneSel.value !== "crosshair") {
+      // Smooth 60fps flame flicker & water droplet animation between 1s fNIRS steps
+      drawTarget();
     }
   }
   requestAnimationFrame(loop);
@@ -795,9 +1063,10 @@ function loop(ts) {
 subjSel.addEventListener("change", () => { idx = 0; recomputeDrift(); renderAll(); });
 handSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 methSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
+sceneSel.addEventListener("change", () => { renderAll(); });
 gainSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 sigSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
-diffSlider.addEventListener("input", () => { updateDifficultyLabel(); renderAll(); });
+diffSlider.addEventListener("input", () => { updateDifficultyLabel(); recomputeDrift(); renderAll(); });
 scrubber.addEventListener("input", () => { idx = parseInt(scrubber.value, 10); renderAll(); });
 playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; });
 resetBtn.addEventListener("click", () => { idx = 0; renderAll(); });
