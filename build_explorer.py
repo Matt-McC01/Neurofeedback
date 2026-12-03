@@ -210,28 +210,39 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </div>
   <div class="ctrl-group">
     <label for="gainSlider">Drift Gain: <span id="gainVal">0.14</span></label>
-    <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:90px" />
+    <input id="gainSlider" type="range" min="0.04" max="0.30" step="0.02" value="0.14" style="width:85px" />
+  </div>
+  <div class="ctrl-group">
+    <label for="sigSlider">Sigmoid Steepness k: <span id="sigVal">2.2</span></label>
+    <input id="sigSlider" type="range" min="0.6" max="5.0" step="0.2" value="2.2" style="width:85px" />
   </div>
   <div class="ctrl-group">
     <label for="diffSlider">Target Difficulty: <span id="diffVal">Medium (r=0.35)</span></label>
-    <input id="diffSlider" type="range" min="1" max="10" step="1" value="5" style="width:105px" />
+    <input id="diffSlider" type="range" min="1" max="10" step="1" value="5" style="width:100px" />
   </div>
 </div>
 
-<div class="grid">
+<div class="grid" style="grid-template-columns: 1fr 1fr 1fr;">
   <div class="card">
     <div class="card-header">
-      <span id="spaceTitle" class="card-title">1. 2D Virtual Cluster Space (Rest vs. Left Hand MI)</span>
+      <span id="spaceTitle" class="card-title">1. 2D Virtual Cluster Space</span>
       <span id="aucBadge" class="badge">Held-out AUC: —</span>
     </div>
-    <canvas id="spaceCanvas" width="560" height="400"></canvas>
+    <canvas id="spaceCanvas" width="440" height="360"></canvas>
   </div>
   <div class="card">
     <div class="card-header">
-      <span class="card-title">2. Continuous Graded Target &amp; Crosshair</span>
+      <span class="card-title">2. 1D Sigmoid Probability Curve P(MI | x)</span>
+      <span id="probBadge" class="badge">P(MI): 50%</span>
+    </div>
+    <canvas id="sigmoidCanvas" width="440" height="360"></canvas>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">3. Continuous Graded Target &amp; Crosshair</span>
       <span id="driftDirBadge" class="badge">Drift: —</span>
     </div>
-    <canvas id="targetCanvas" width="560" height="400"></canvas>
+    <canvas id="targetCanvas" width="440" height="360"></canvas>
   </div>
 </div>
 
@@ -267,12 +278,15 @@ const resetBtn = document.getElementById("resetBtn");
 const speedSel = document.getElementById("speedSel");
 const gainSlider = document.getElementById("gainSlider");
 const gainVal = document.getElementById("gainVal");
+const sigSlider = document.getElementById("sigSlider");
+const sigVal = document.getElementById("sigVal");
 const diffSlider = document.getElementById("diffSlider");
 const diffVal = document.getElementById("diffVal");
 const ttzThreshLbl = document.getElementById("ttzThreshLbl");
 const scrubber = document.getElementById("scrubber");
 
 const spaceCtx = document.getElementById("spaceCanvas").getContext("2d");
+const sigCtx = document.getElementById("sigmoidCanvas").getContext("2d");
 const targetCtx = document.getElementById("targetCanvas").getContext("2d");
 const timeCtx = document.getElementById("timelineCanvas").getContext("2d");
 
@@ -281,6 +295,11 @@ let idx = 0;
 let lastFrame = 0;
 let rHistory = [];
 let angleHistory = [];
+let probHistory = [];
+
+function sigmoidProb(x, x0, k) {
+  return 1.0 / (1.0 + Math.exp(-k * (x - x0)));
+}
 
 function getTargetRadius() {
   const d = parseInt(diffSlider.value, 10);
@@ -342,27 +361,35 @@ function recomputeDrift() {
   syncControlsForSubject();
   const { s, m, modeKey } = getCur();
   const gain = parseFloat(gainSlider.value);
+  const kSig = parseFloat(sigSlider.value);
   gainVal.textContent = gain.toFixed(2);
+  sigVal.textContent = kSig.toFixed(1);
+  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]);
+
   rHistory = [];
   angleHistory = [];
+  probHistory = [];
   let r = 0.55;
   let ang = -Math.PI / 4;
-  for (let i = 0; i < m.traj_score.length; i++) {
-    const sc = m.traj_score[i];
+  for (let i = 0; i < m.traj_xy.length; i++) {
+    const x1d = m.traj_xy[i][0];
+    const pMi = sigmoidProb(x1d, x0, kSig);
+    const sc = 2.0 * pMi - 1.0; // Sigmoid-driven drift in [-1, +1]
     r = Math.max(0.04, Math.min(0.96, r - gain * sc));
     const orth = m.traj_xy[i][1];
     ang += 0.06 * Math.tanh(orth);
     rHistory.push(r);
     angleHistory.push(ang);
+    probHistory.push(pMi);
   }
   scrubber.max = Math.max(0, s.t_sec.length - 1);
   document.getElementById("maxTimeLbl").textContent = Math.round(s.t_sec[s.t_sec.length - 1]) + " s";
   document.getElementById("aucBadge").textContent = `Held-out AUC: ${m.heldout_auc.toFixed(3)}`;
   const mlbl = getModeLabel(modeKey, s.has_lr);
-  document.getElementById("spaceTitle").textContent = `1. 2D Virtual Cluster Space (Rest vs. ${mlbl})`;
+  document.getElementById("spaceTitle").textContent = `1. 2D Space (Rest vs. ${mlbl})`;
   document.getElementById("timelineTitle").textContent = s.has_lr && modeKey !== "pooled"
-    ? `3. Held-Out Timeline (Blue = Rest, Green = ${mlbl}, Purple = Non-Target Hand)`
-    : `3. Held-Out Timeline (Blue = Rest, Green = ${mlbl})`;
+    ? `4. Held-Out Timeline (Blue = Rest, Green = ${mlbl}, Purple = Non-Target Hand)`
+    : `4. Held-Out Timeline (Blue = Rest, Green = ${mlbl})`;
 }
 
 function toSpacePx(x, y, W, H) {
@@ -490,6 +517,80 @@ function drawSpace() {
   spaceCtx.font = "11px sans-serif";
   spaceCtx.fillText("← Closer to REST", 30, H - 10);
   spaceCtx.fillText(`Closer to ${mlbl} →`, W - 160, H - 10);
+}
+
+function drawSigmoid() {
+  const { s, m } = getCur();
+  const W = sigCtx.canvas.width, H = sigCtx.canvas.height;
+  const padL = 42, padR = 20, padT = 26, padB = 38;
+  const lim = 3.0;
+  const kSig = parseFloat(sigSlider.value);
+  const x0 = 0.5 * (m.rest_centroid[0] + m.mi_centroid[0]);
+
+  const tx = (x) => padL + ((x + lim) / (2 * lim)) * (W - padL - padR);
+  const ty = (p) => H - padB - p * (H - padT - padB);
+
+  sigCtx.clearRect(0, 0, W, H);
+
+  // Horizontal probability gridlines (0%, 50%, 100%)
+  sigCtx.strokeStyle = "#1e293b";
+  sigCtx.lineWidth = 1;
+  for (const pv of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const yy = ty(pv);
+    sigCtx.beginPath(); sigCtx.moveTo(padL, yy); sigCtx.lineTo(W - padR, yy); sigCtx.stroke();
+    sigCtx.fillStyle = "#94a3b8"; sigCtx.font = "10px sans-serif";
+    sigCtx.fillText(Math.round(pv * 100) + "%", 8, yy + 3);
+  }
+  // Vertical midpoint line (x0 = Rest/MI border)
+  sigCtx.strokeStyle = "#475569";
+  sigCtx.setLineDash([4, 4]);
+  sigCtx.beginPath(); sigCtx.moveTo(tx(x0), padT); sigCtx.lineTo(tx(x0), H - padB); sigCtx.stroke();
+  sigCtx.setLineDash([]);
+
+  // Calibration Rest dots along bottom (p=0.04) and MI dots along top (p=0.96)
+  for (const pt of m.calib_rest_xy) {
+    const px = tx(Math.max(-lim, Math.min(lim, pt[0])));
+    sigCtx.fillStyle = "rgba(96,165,250,0.38)";
+    sigCtx.beginPath(); sigCtx.arc(px, ty(0.03), 3, 0, Math.PI * 2); sigCtx.fill();
+  }
+  for (const pt of m.calib_mi_xy) {
+    const px = tx(Math.max(-lim, Math.min(lim, pt[0])));
+    sigCtx.fillStyle = "rgba(52,211,153,0.38)";
+    sigCtx.beginPath(); sigCtx.arc(px, ty(0.97), 3, 0, Math.PI * 2); sigCtx.fill();
+  }
+
+  // Smooth S-curve
+  sigCtx.strokeStyle = "#38bdf8";
+  sigCtx.lineWidth = 2.6;
+  sigCtx.beginPath();
+  for (let i = 0; i <= 120; i++) {
+    const xv = -lim + (2 * lim * i) / 120;
+    const pv = sigmoidProb(xv, x0, kSig);
+    if (i === 0) sigCtx.moveTo(tx(xv), ty(pv));
+    else sigCtx.lineTo(tx(xv), ty(pv));
+  }
+  sigCtx.stroke();
+
+  // Live yellow brain-state dot riding the S-curve!
+  const curX = Math.max(-lim, Math.min(lim, m.traj_xy[idx][0]));
+  const curP = probHistory[idx];
+  const dx = tx(curX), dy = ty(curP);
+
+  sigCtx.setLineDash([4, 4]);
+  sigCtx.strokeStyle = "rgba(250,204,21,0.65)";
+  sigCtx.lineWidth = 1.4;
+  sigCtx.beginPath(); sigCtx.moveTo(dx, H - padB); sigCtx.lineTo(dx, dy); sigCtx.lineTo(padL, dy); sigCtx.stroke();
+  sigCtx.setLineDash([]);
+
+  sigCtx.fillStyle = "#facc15";
+  sigCtx.strokeStyle = "#0f172a";
+  sigCtx.lineWidth = 2.4;
+  sigCtx.beginPath(); sigCtx.arc(dx, dy, 8, 0, Math.PI * 2); sigCtx.fill(); sigCtx.stroke();
+
+  sigCtx.fillStyle = "#94a3b8";
+  sigCtx.font = "10.5px sans-serif";
+  sigCtx.fillText("← Solidly Rest (Flat)", padL + 4, H - 12);
+  sigCtx.fillText("Solidly MI (Flat) →", W - 115, H - 12);
 }
 
 function drawTarget() {
@@ -626,10 +727,15 @@ function drawTimeline() {
 
 function updateMetrics() {
   const { s, m, modeKey } = getCur();
-  const sc = m.traj_score[idx];
+  const pMi = probHistory[idx];
+  const sc = 2.0 * pMi - 1.0;
   const r = rHistory[idx];
   const cls = classifyPhase(s.phase[idx], modeKey, s.has_lr);
   const mlbl = getModeLabel(modeKey, s.has_lr);
+
+  const prb = document.getElementById("probBadge");
+  prb.textContent = `P(MI): ${Math.round(pMi * 100)}%`;
+  prb.className = pMi >= 0.65 ? "badge mi" : (pMi <= 0.35 ? "badge rest" : "badge trans");
 
   const pb = document.getElementById("phaseBadge");
   if (cls === "target_mi") { pb.textContent = `Ground Truth: ${mlbl.toUpperCase()}`; pb.className = "badge mi"; }
@@ -667,6 +773,7 @@ function updateMetrics() {
 
 function renderAll() {
   drawSpace();
+  drawSigmoid();
   drawTarget();
   drawTimeline();
   updateMetrics();
@@ -689,6 +796,7 @@ subjSel.addEventListener("change", () => { idx = 0; recomputeDrift(); renderAll(
 handSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 methSel.addEventListener("change", () => { recomputeDrift(); renderAll(); });
 gainSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
+sigSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 diffSlider.addEventListener("input", () => { updateDifficultyLabel(); renderAll(); });
 scrubber.addEventListener("input", () => { idx = parseInt(scrubber.value, 10); renderAll(); });
 playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; });
