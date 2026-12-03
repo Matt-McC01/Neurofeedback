@@ -201,7 +201,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="ctrl-group">
     <label for="sceneSel">Feedback UI:</label>
     <select id="sceneSel">
-      <option value="archer" selected>Archer: Draw &amp; Shoot (PB)</option>
+      <option value="hulk" selected>Hulk: Smash Walls</option>
+      <option value="archer">Archer: Draw &amp; Shoot (PB)</option>
       <option value="fire">Hosepipe: Burning Building</option>
       <option value="plant">Hosepipe: Grow Sunflower</option>
       <option value="crosshair">Crosshair &amp; Target</option>
@@ -314,6 +315,7 @@ let waterHistory = [];   // Cumulative water delivered (Liters) = sum(pressure *
 let fireWinIdx = -1;     // First timestep where fire hits 0%
 let plantWinIdx = -1;    // First timestep where sunflower hits 100%
 let archerHistory = [];  // Per-step archer state: { state, draw, charge, lastDist, pbDist, newPb, flightProg, shots }
+let hulkHistory = [];    // Per-step hulk state: { state, punchPower, wallHp, wallsSmashed, justSmashed }
 
 function sigmoidProb(x, x0, k) {
   return 1.0 / (1.0 + Math.exp(-k * (x - x0)));
@@ -392,6 +394,7 @@ function recomputeDrift() {
   plantHistory = [];
   waterHistory = [];
   archerHistory = [];
+  hulkHistory = [];
   fireWinIdx = -1;
   plantWinIdx = -1;
 
@@ -401,6 +404,11 @@ function recomputeDrift() {
   let fireLvl = 1.0;
   let plantLvl = 0.06;
   let totalWaterL = 0.0;
+
+  // Hulk wall-smash state (persistent wall HP across cues!)
+  let wallHp = 100.0;
+  let wallsSmashed = 0;
+  let smashCooldown = 0;
 
   // Archer trial state machine:
   // Draws during target_mi (accumulating charge = sum(pressure * dt));
@@ -484,6 +492,39 @@ function recomputeDrift() {
       newPb: aNewPb,
       flightStep: aFlightSteps,
       shots: aShots,
+    });
+
+    // Hulk Wall-Smash logic:
+    // - During MI cue: punches wall; stronger signal = stronger punch damage!
+    // - Wall HP persists across cues if not yet destroyed!
+    // - When wallHp hits 0 -> SMASH! Walls smashed++, new wall rises after brief run!
+    let hState = "rest";
+    let justSmashed = false;
+    if (smashCooldown > 0) {
+      smashCooldown--;
+      hState = "running";
+      if (smashCooldown === 0) wallHp = 100.0;
+    } else if (isDrawing) {
+      hState = "punching";
+      // Harder difficulty makes walls tougher (scales punch damage)
+      const diffScale = 1.25 - 0.07 * diffNum;
+      const dmg = Math.max(0.0, (power - 0.15)) * 16.5 * diffScale;
+      wallHp = Math.max(0.0, wallHp - dmg);
+      if (wallHp <= 0.0) {
+        wallsSmashed++;
+        justSmashed = true;
+        hState = "smashed";
+        smashCooldown = 2; // 2s celebratory sprint to the next wall!
+      }
+    } else {
+      hState = wallHp < 100.0 ? "waiting_damaged" : "rest";
+    }
+    hulkHistory.push({
+      state: hState,
+      punchPower: isDrawing ? power : 0.0,
+      wallHp: wallHp,
+      wallsSmashed: wallsSmashed,
+      justSmashed: justSmashed,
     });
 
     const orth = m.traj_xy[i][1];
@@ -1267,8 +1308,207 @@ function drawArcherScene() {
   }
 }
 
+function drawHulkScene() {
+  const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
+  const hh = hulkHistory[idx];
+  const groundY = H - 52;
+  const wallX = W - 122;
+
+  targetCtx.clearRect(0, 0, W, H);
+
+  // Screen shake when punching hard or smashing through!
+  let shakeX = 0, shakeY = 0;
+  if (hh.state === "smashed") {
+    shakeX = Math.sin(animTick * 1.9) * 8;
+    shakeY = Math.cos(animTick * 2.1) * 6;
+  } else if (hh.state === "punching" && hh.punchPower > 0.35) {
+    const pCycle = Math.sin(animTick * (0.28 + hh.punchPower * 0.25));
+    if (pCycle > 0.72) {
+      shakeX = (Math.random() - 0.5) * 7 * hh.punchPower;
+      shakeY = (Math.random() - 0.5) * 5 * hh.punchPower;
+    }
+  }
+
+  targetCtx.save();
+  targetCtx.translate(shakeX, shakeY);
+
+  // Industrial building interior backdrop
+  const bg = targetCtx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#111827");
+  bg.addColorStop(1, "#1f2937");
+  targetCtx.fillStyle = bg;
+  targetCtx.fillRect(-12, -12, W + 24, H + 24);
+
+  // Ceiling pipes & corridor pillars (scroll when running!)
+  const scrollOff = (hh.state === "running") ? (animTick * 7) % 90 : 0;
+  targetCtx.fillStyle = "#162032";
+  for (let px = -scrollOff; px < W + 90; px += 90) {
+    targetCtx.fillRect(px, 28, 16, groundY - 28);
+  }
+  targetCtx.fillStyle = "#0f172a";
+  targetCtx.fillRect(-12, 0, W + 24, 30);
+
+  // Concrete floor
+  targetCtx.fillStyle = "#334155";
+  targetCtx.fillRect(-12, groundY, W + 24, H - groundY + 14);
+  targetCtx.strokeStyle = "#475569";
+  targetCtx.lineWidth = 2;
+  targetCtx.beginPath(); targetCtx.moveTo(-12, groundY); targetCtx.lineTo(W + 12, groundY); targetCtx.stroke();
+
+  // Draw Brick Wall (unless just smashed -> exploding debris!)
+  const wallTop = 44;
+  const wallH = groundY - wallTop;
+  const wallW = 52;
+  const dmgFrac = 1.0 - hh.wallHp / 100.0;
+
+  if (hh.state === "smashed" || hh.state === "running") {
+    // Exploding brick debris flying to the right!
+    for (let b = 0; b < 14; b++) {
+      const flyT = (animTick % 28) / 28;
+      const bx = wallX + 10 + flyT * (95 + (b % 4) * 28);
+      const by = wallTop + 20 + (b * 17) % (wallH - 30) - Math.sin(flyT * Math.PI) * (30 + (b % 3) * 18);
+      targetCtx.save();
+      targetCtx.translate(bx, by);
+      targetCtx.rotate(flyT * (b % 2 === 0 ? 4 : -4));
+      targetCtx.fillStyle = b % 2 === 0 ? "#b91c1c" : "#991b1b";
+      targetCtx.fillRect(-9, -5, 18, 10);
+      targetCtx.restore();
+    }
+    // Big SMASH! comic burst
+    targetCtx.save();
+    targetCtx.textAlign = "center";
+    targetCtx.fillStyle = "#facc15";
+    targetCtx.font = "900 22px sans-serif";
+    targetCtx.shadowColor = "#f97316";
+    targetCtx.shadowBlur = 14;
+    targetCtx.fillText("SMASH!!", wallX + 12, 115);
+    targetCtx.restore();
+  } else {
+    // Solid brick wall with progressive cracks!
+    targetCtx.fillStyle = "#991b1b";
+    targetCtx.fillRect(wallX, wallTop, wallW, wallH);
+    targetCtx.strokeStyle = "#450a0a";
+    targetCtx.lineWidth = 1.4;
+    // Brick mortar lines
+    for (let row = 0; row < 12; row++) {
+      const ry = wallTop + row * (wallH / 12);
+      targetCtx.beginPath(); targetCtx.moveTo(wallX, ry); targetCtx.lineTo(wallX + wallW, ry); targetCtx.stroke();
+      const stagger = (row % 2) * 14;
+      for (let bx = wallX + 12 + stagger; bx < wallX + wallW; bx += 26) {
+        targetCtx.beginPath(); targetCtx.moveTo(bx, ry); targetCtx.lineTo(bx, ry + wallH / 12); targetCtx.stroke();
+      }
+    }
+    // Progressive dark cracks spreading from impact center as wallHp drops!
+    if (dmgFrac > 0.08) {
+      const impY = groundY - 76;
+      targetCtx.strokeStyle = "#0b1120";
+      targetCtx.lineWidth = 2.0 + dmgFrac * 2.5;
+      const nCracks = Math.min(7, Math.ceil(dmgFrac * 7));
+      const crackDirs = [
+        [22, -26], [38, -10], [44, 18], [28, 42], [18, -58], [46, -42], [35, 68]
+      ];
+      for (let c = 0; c < nCracks; c++) {
+        const [dx, dy] = crackDirs[c];
+        const reach = Math.min(1.0, dmgFrac * 1.25);
+        targetCtx.beginPath();
+        targetCtx.moveTo(wallX + 2, impY);
+        targetCtx.lineTo(wallX + 2 + dx * 0.5 * reach, impY + dy * 0.45 * reach + (c % 2 ? 6 : -6));
+        targetCtx.lineTo(wallX + 2 + dx * reach, impY + dy * reach);
+        targetCtx.stroke();
+      }
+      // Crumbling dust chunks falling when heavily damaged
+      if (dmgFrac > 0.4) {
+        for (let d = 0; d < 5; d++) {
+          const dy = (animTick * 2.2 + d * 24) % 75;
+          targetCtx.fillStyle = "#7f1d1d";
+          targetCtx.fillRect(wallX - 6 - (d % 3) * 5, impY + dy, 6, 5);
+        }
+      }
+    }
+    // Wall HP bar right above the wall
+    targetCtx.fillStyle = "#0f172a";
+    targetCtx.fillRect(wallX - 8, wallTop - 16, wallW + 16, 9);
+    targetCtx.fillStyle = hh.wallHp > 50 ? "#ef4444" : (hh.wallHp > 20 ? "#f59e0b" : "#34d399");
+    targetCtx.fillRect(wallX - 8, wallTop - 16, (wallW + 16) * (hh.wallHp / 100.0), 9);
+    targetCtx.strokeStyle = "#475569";
+    targetCtx.strokeRect(wallX - 8, wallTop - 16, wallW + 16, 9);
+  }
+
+  // Draw Hulk! (Big muscular green hero + purple shorts)
+  const punchCycle = hh.state === "punching" ? Math.max(0, Math.sin(animTick * (0.28 + hh.punchPower * 0.25))) : 0;
+  const runBob = hh.state === "running" ? Math.abs(Math.sin(animTick * 0.45)) * 10 : 0;
+  const hx = hh.state === "running" ? (wallX - 90 + (animTick % 24) * 2) : (wallX - 66);
+  const hy = groundY - runBob;
+
+  // Muscular Legs (green) + Purple shorts!
+  targetCtx.fillStyle = "#15803d";
+  targetCtx.fillRect(hx - 20, hy - 34, 15, 34);
+  targetCtx.fillRect(hx + 5, hy - 34, 15, 34);
+  targetCtx.fillStyle = "#7e22ce"; // Iconic purple shorts
+  targetCtx.fillRect(hx - 23, hy - 54, 46, 24);
+
+  // Huge Green Torso & Shoulders
+  targetCtx.fillStyle = "#16a34a";
+  targetCtx.beginPath();
+  targetCtx.roundRect(hx - 28, hy - 108, 56, 58, 12);
+  targetCtx.fill();
+
+  // Head + Dark Hair
+  targetCtx.fillStyle = "#22c55e";
+  targetCtx.beginPath(); targetCtx.arc(hx + 2, hy - 122, 16, 0, Math.PI * 2); targetCtx.fill();
+  targetCtx.fillStyle = "#0f172a";
+  targetCtx.beginPath(); targetCtx.arc(hx, hy - 128, 14, Math.PI, Math.PI * 2); targetCtx.fill();
+  // Fierce eyes
+  targetCtx.fillStyle = "#e2e8f0";
+  targetCtx.fillRect(hx + 6, hy - 125, 6, 3);
+
+  // Punching Arm! Extends all the way into the brick wall proportional to punchPower!
+  const fistExt = hh.state === "punching" ? (18 + punchCycle * (36 + hh.punchPower * 18)) : 14;
+  const fistX = hx + 16 + fistExt;
+  const fistY = hy - 82 - punchCycle * 6;
+  targetCtx.strokeStyle = "#22c55e";
+  targetCtx.lineWidth = 17;
+  targetCtx.lineCap = "round";
+  targetCtx.beginPath();
+  targetCtx.moveTo(hx + 12, hy - 88);
+  targetCtx.lineTo(fistX, fistY);
+  targetCtx.stroke();
+
+  // Giant Fist
+  targetCtx.fillStyle = "#4ade80";
+  targetCtx.beginPath();
+  targetCtx.arc(fistX + 4, fistY, 12 + hh.punchPower * 4, 0, Math.PI * 2);
+  targetCtx.fill();
+
+  // Impact Shockwave Ring when fist connects with the wall!
+  if (hh.state === "punching" && punchCycle > 0.72 && hh.punchPower > 0.20) {
+    targetCtx.save();
+    targetCtx.strokeStyle = hh.punchPower > 0.65 ? "#facc15" : "#38bdf8";
+    targetCtx.lineWidth = 3;
+    targetCtx.beginPath();
+    targetCtx.arc(wallX, fistY, 12 + hh.punchPower * 24, 0, Math.PI * 2);
+    targetCtx.stroke();
+    targetCtx.restore();
+  }
+
+  targetCtx.restore();
+
+  // Top-left HUD
+  targetCtx.fillStyle = "#4ade80"; targetCtx.font = "700 13px sans-serif";
+  targetCtx.fillText(`Walls Smashed: ${hh.wallsSmashed}`, 14, 24);
+  targetCtx.fillStyle = "#f97316"; targetCtx.font = "600 11.5px sans-serif";
+  targetCtx.fillText(`Current Wall HP: ${Math.round(hh.wallHp)}%`, 14, 42);
+  targetCtx.fillStyle = "#38bdf8"; targetCtx.font = "600 11px sans-serif";
+  const pTxt = hh.state === "punching" ? `Punch Power: ${Math.round(hh.punchPower * 100)}%` : "Rest (Wall HP Saved!)";
+  targetCtx.fillText(pTxt, 14, 59);
+}
+
 function drawTarget() {
   const scMode = sceneSel.value;
+  if (scMode === "hulk") {
+    drawHulkScene();
+    return;
+  }
   if (scMode === "archer") {
     drawArcherScene();
     return;
@@ -1435,7 +1675,20 @@ function updateMetrics() {
   const db = document.getElementById("driftDirBadge");
   const scMode = sceneSel.value;
   const fTitle = document.getElementById("feedbackTitle");
-  if (scMode === "archer") {
+  if (scMode === "hulk") {
+    fTitle.textContent = "3. Hulk Neurofeedback — Smash Through the Walls";
+    const hh = hulkHistory[idx];
+    if (hh.state === "smashed" || hh.state === "running") {
+      db.textContent = `WALL SMASHED! (Total: ${hh.wallsSmashed})`;
+      db.className = "badge trans";
+    } else if (hh.state === "punching") {
+      db.textContent = `PUNCHING! (${Math.round(hh.punchPower * 100)}% Force)`;
+      db.className = "badge mi";
+    } else {
+      db.textContent = `Resting — Wall HP Saved (${Math.round(hh.wallHp)}%)`;
+      db.className = "badge rest";
+    }
+  } else if (scMode === "archer") {
     fTitle.textContent = "3. Archer Neurofeedback — Draw & Shoot (Personal Best)";
     const ah = archerHistory[idx];
     if (ah.state === "drawing") {
