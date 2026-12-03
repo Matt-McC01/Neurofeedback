@@ -162,9 +162,9 @@
   <div class="ctrl-group">
     <label for="sceneSel">Feedback UI:</label>
     <select id="sceneSel">
+      <option value="fire" selected>Hosepipe: Burning Building</option>
+      <option value="plant">Hosepipe: Grow Sunflower</option>
       <option value="crosshair">Crosshair &amp; Target</option>
-      <option value="fire" selected>Hosepipe: Put Out Fire</option>
-      <option value="plant">Hosepipe: Water Plant</option>
     </select>
   </div>
   <button id="playBtn" class="primary">Pause</button>
@@ -268,8 +268,11 @@ let rHistory = [];
 let angleHistory = [];
 let probHistory = [];
 let powerHistory = [];   // Smooth hose pressure in [0, 1]
-let fireHistory = [];    // Fire intensity in [0, 1] (starts at 0.85, drops toward 0 when hit!)
-let plantHistory = [];   // Plant growth in [0, 1] (starts at 0.15, grows toward 1 when watered!)
+let fireHistory = [];    // Fire intensity in [0, 1] (starts at 1.0, drops to 0.0 -> WIN!)
+let plantHistory = [];   // Sunflower growth in [0, 1] (starts at 0.05, grows to 1.0 -> WIN!)
+let waterHistory = [];   // Cumulative water delivered (Liters) = sum(pressure * dt)
+let fireWinIdx = -1;     // First timestep where fire hits 0%
+let plantWinIdx = -1;    // First timestep where sunflower hits 100%
 
 function sigmoidProb(x, x0, k) {
   return 1.0 / (1.0 + Math.exp(-k * (x - x0)));
@@ -346,32 +349,47 @@ function recomputeDrift() {
   powerHistory = [];
   fireHistory = [];
   plantHistory = [];
+  waterHistory = [];
+  fireWinIdx = -1;
+  plantWinIdx = -1;
+
   let r = 0.55;
   let ang = -Math.PI / 4;
-  let power = 0.25;
-  let fireLvl = 0.85;
-  let plantLvl = 0.12;
-  // Minimum hose power needed to reach target scales with Difficulty slider (1=easy 0.35 -> 10=hard 0.80)
+  let power = 0.18;
+  let fireLvl = 1.0;
+  let plantLvl = 0.06;
+  let totalWaterL = 0.0;
+
+  // Threshold scales with Target Difficulty (1=easy 0.35 -> 10=hard 0.80)
+  // Top flat of the sigmoid (0.80 - 1.00) ALWAYS hits the target cleanly!
   const diffNum = parseInt(diffSlider.value, 10);
   const reachThresh = 0.30 + 0.05 * diffNum;
 
   for (let i = 0; i < m.traj_xy.length; i++) {
     const x1d = m.traj_xy[i][0];
     const pMi = sigmoidProb(x1d, x0, kSig);
-    const sc = 2.0 * pMi - 1.0; // Sigmoid-driven drift in [-1, +1]
+    const sc = 2.0 * pMi - 1.0;
     r = Math.max(0.04, Math.min(0.96, r - gain * sc));
-    // Smooth hose water pressure follows sigmoid P(MI) with drift gain as responsiveness
+
     const alpha = Math.min(0.65, gain * 2.2);
     power = power + alpha * (pMi - power);
-    // When water stream reaches target (power >= reachThresh), extinguish fire / grow plant!
+
+    // Water volume delivered = Pressure (signal strength) * Time!
+    // Higher pressure puts out the fire / grows the sunflower proportionally faster.
     if (power >= reachThresh) {
-      const excess = (power - reachThresh) / (1.0 - reachThresh + 0.05);
-      fireLvl = Math.max(0.0, fireLvl - (0.018 + 0.025 * excess));
-      plantLvl = Math.min(1.0, plantLvl + (0.015 + 0.022 * excess));
+      const flowRate = power * 1.8; // Liters/sec proportional to signal strength
+      if (fireLvl > 0.0) {
+        totalWaterL += flowRate;
+        fireLvl = Math.max(0.0, fireLvl - 0.022 * flowRate);
+        if (fireLvl === 0.0 && fireWinIdx === -1) fireWinIdx = i;
+      }
+      if (plantLvl < 1.0) {
+        plantLvl = Math.min(1.0, plantLvl + 0.020 * flowRate);
+        if (plantLvl === 1.0 && plantWinIdx === -1) plantWinIdx = i;
+      }
     } else {
-      // Gentle ember recovery / slight wilting when resting
-      fireLvl = Math.min(0.95, fireLvl + 0.004);
-      plantLvl = Math.max(0.10, plantLvl - 0.002);
+      // Only gentle ember flare if not already completely extinguished!
+      if (fireLvl > 0.0) fireLvl = Math.min(1.0, fireLvl + 0.0025);
     }
 
     const orth = m.traj_xy[i][1];
@@ -382,6 +400,7 @@ function recomputeDrift() {
     powerHistory.push(power);
     fireHistory.push(fireLvl);
     plantHistory.push(plantLvl);
+    waterHistory.push(totalWaterL);
   }
   scrubber.max = Math.max(0, s.t_sec.length - 1);
   document.getElementById("maxTimeLbl").textContent = Math.round(s.t_sec[s.t_sec.length - 1]) + " s";
@@ -594,19 +613,84 @@ function drawSigmoid() {
   sigCtx.fillText("Solidly MI (Flat) →", W - 115, H - 12);
 }
 
+function drawCongratsOverlay(ctx, W, H, title, subtitle, statsLine) {
+  ctx.save();
+  ctx.fillStyle = "rgba(11, 17, 32, 0.80)";
+  ctx.fillRect(0, 0, W, H);
+
+  // Celebratory glowing card
+  const cw = W - 64, ch = 156;
+  const cx = 32, cy = (H - ch) / 2;
+  ctx.fillStyle = "#111827";
+  ctx.strokeStyle = "#34d399";
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = "#34d399";
+  ctx.shadowBlur = 18;
+  ctx.beginPath();
+  ctx.roundRect(cx, cy, cw, ch, 14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#34d399";
+  ctx.font = "700 20px sans-serif";
+  ctx.fillText(title, W / 2, cy + 44);
+
+  ctx.fillStyle = "#e2e8f0";
+  ctx.font = "600 13px sans-serif";
+  ctx.fillText(subtitle, W / 2, cy + 74);
+
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "600 12px sans-serif";
+  ctx.fillText(statsLine, W / 2, cy + 104);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px sans-serif";
+  ctx.fillText("Click 'Reset' to run another session", W / 2, cy + 134);
+  ctx.restore();
+}
+
+function drawFlame(ctx, fx, fy, scale, seed) {
+  if (scale <= 0.02) return;
+  const fH = 14 + scale * 46;
+  const fW = 9 + scale * 18;
+  const flick = Math.sin(animTick * 0.42 + seed) * 4.5 * scale;
+  ctx.save();
+  ctx.fillStyle = "rgba(249, 115, 22, 0.90)";
+  ctx.shadowColor = "#f97316";
+  ctx.shadowBlur = 14 * scale;
+  ctx.beginPath();
+  ctx.moveTo(fx - fW, fy);
+  ctx.quadraticCurveTo(fx - fW * 0.65, fy - fH * 0.65, fx + flick, fy - fH);
+  ctx.quadraticCurveTo(fx + fW * 0.65, fy - fH * 0.65, fx + fW, fy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(250, 204, 21, 0.94)";
+  ctx.beginPath();
+  ctx.moveTo(fx - fW * 0.52, fy);
+  ctx.quadraticCurveTo(fx - fW * 0.3, fy - fH * 0.45, fx - flick * 0.4, fy - fH * 0.68);
+  ctx.quadraticCurveTo(fx + fW * 0.3, fy - fH * 0.45, fx + fW * 0.52, fy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawHosepipeScene(mode) {
+  const { s } = getCur();
   const W = targetCtx.canvas.width, H = targetCtx.canvas.height;
   const power = powerHistory[idx];
   const diffNum = parseInt(diffSlider.value, 10);
   const reachThresh = 0.30 + 0.05 * diffNum;
   const hitting = power >= reachThresh;
-  const groundY = H - 56;
+  const groundY = H - 46;
 
   targetCtx.clearRect(0, 0, W, H);
 
-  // Night-sky / garden backdrop gradient
+  // Backdrop
   const bg = targetCtx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, mode === "fire" ? "#0f172a" : "#0c1e2e");
+  bg.addColorStop(0, mode === "fire" ? "#0b1120" : "#0b1f2e");
   bg.addColorStop(1, "#1e293b");
   targetCtx.fillStyle = bg;
   targetCtx.fillRect(0, 0, W, H);
@@ -619,180 +703,266 @@ function drawHosepipeScene(mode) {
   targetCtx.beginPath(); targetCtx.moveTo(0, groundY); targetCtx.lineTo(W, groundY); targetCtx.stroke();
 
   // Hose & Nozzle on left
-  const nozX = 72, nozY = groundY - 44;
+  const nozX = 68, nozY = groundY - 40;
   targetCtx.strokeStyle = "#22c55e";
   targetCtx.lineWidth = 10;
   targetCtx.lineCap = "round";
   targetCtx.beginPath();
   targetCtx.moveTo(0, groundY - 8);
-  targetCtx.quadraticCurveTo(32, groundY - 8, nozX - 14, nozY + 6);
+  targetCtx.quadraticCurveTo(30, groundY - 8, nozX - 14, nozY + 6);
   targetCtx.stroke();
 
-  // Brass/metal nozzle angled upward
   targetCtx.save();
   targetCtx.translate(nozX - 14, nozY + 6);
-  targetCtx.rotate(-0.42);
+  targetCtx.rotate(-0.46);
   targetCtx.fillStyle = "#94a3b8";
   targetCtx.fillRect(0, -6, 22, 12);
   targetCtx.fillStyle = "#f59e0b";
   targetCtx.fillRect(20, -4.5, 9, 9);
   targetCtx.restore();
 
-  // Target X position scales with Target Difficulty (farther right = harder!)
-  const minTargetX = 185, maxTargetX = W - 70;
-  const targetX = minTargetX + ((diffNum - 1) / 9) * (maxTargetX - minTargetX);
-
-  // Water stream landing X driven continuously by hose power [0..1]
-  const minLandX = nozX + 26;
-  const maxLandX = maxTargetX + 25;
-  const landX = minLandX + (power / Math.max(reachThresh, 0.01)) * (targetX - minLandX);
-  const clampedLandX = Math.min(W - 18, Math.max(minLandX, landX));
-  const peakY = nozY - 18 - power * 145;
-
-  // Draw parabolic water stream + animated droplets
-  const ctrlX = 0.5 * (nozX + 10 + clampedLandX);
-  const ctrlY = peakY;
-  targetCtx.save();
-  targetCtx.strokeStyle = hitting ? "#38bdf8" : "rgba(56, 189, 248, 0.72)";
-  targetCtx.lineWidth = 3.5 + power * 6.5;
-  targetCtx.shadowColor = "#38bdf8";
-  targetCtx.shadowBlur = hitting ? 14 : 5;
-  targetCtx.beginPath();
-  targetCtx.moveTo(nozX + 12, nozY - 4);
-  targetCtx.quadraticCurveTo(ctrlX, ctrlY, clampedLandX, groundY - (hitting ? 28 : 4));
-  targetCtx.stroke();
-  targetCtx.restore();
-
-  // Animated water droplets along the curve
-  for (let k = 0; k < 10; k++) {
-    const t = ((k / 10) + (animTick * 0.045)) % 1.0;
-    const x0 = nozX + 12, y0 = nozY - 4;
-    const x2 = clampedLandX, y2 = groundY - (hitting ? 28 : 4);
-    const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ctrlX + t * t * x2;
-    const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * ctrlY + t * t * y2;
-    targetCtx.fillStyle = "#bae6fd";
-    targetCtx.beginPath();
-    targetCtx.arc(px, py + Math.sin(k + animTick * 0.3) * 2.5, 2.2 + power * 2.0, 0, Math.PI * 2);
-    targetCtx.fill();
-  }
-
-  // Splash droplets at landing point
-  for (let s = 0; s < 6; s++) {
-    const ang = -Math.PI * (0.15 + 0.7 * ((s + (animTick * 0.2)) % 6) / 6);
-    const rad = 6 + ((animTick * 2 + s * 5) % 16);
-    targetCtx.fillStyle = hitting ? "rgba(186,230,253,0.85)" : "rgba(148,163,184,0.5)";
-    targetCtx.beginPath();
-    targetCtx.arc(clampedLandX + Math.cos(ang) * rad, groundY - 12 + Math.sin(ang) * rad, 2.2, 0, Math.PI * 2);
-    targetCtx.fill();
-  }
-
   if (mode === "fire") {
+    // =========================================================================
+    // BURNING BUILDING SCENE (3 floors x 2 windows, extinguished top-to-bottom)
+    // =========================================================================
     const fireLvl = fireHistory[idx];
-    // Campfire logs
-    targetCtx.fillStyle = "#78350f";
-    targetCtx.fillRect(targetX - 24, groundY - 9, 48, 9);
-    targetCtx.fillStyle = "#92400e";
-    targetCtx.fillRect(targetX - 18, groundY - 14, 36, 7);
+    const bW = 136, bH = 228;
+    const bX = W - bW - 22;
+    const bY = groundY - bH;
 
-    // Flickering layered flames scaled by fireLvl
-    if (fireLvl > 0.02) {
-      const fH = 18 + fireLvl * 115;
-      const fW = 14 + fireLvl * 32;
-      const flick = Math.sin(animTick * 0.45) * 6 * fireLvl;
+    // Building facade
+    targetCtx.fillStyle = "#334155";
+    targetCtx.fillRect(bX, bY, bW, bH);
+    targetCtx.strokeStyle = "#475569";
+    targetCtx.lineWidth = 2;
+    targetCtx.strokeRect(bX, bY, bW, bH);
+    // Roof ledge
+    targetCtx.fillStyle = "#1e293b";
+    targetCtx.fillRect(bX - 6, bY - 10, bW + 12, 12);
 
-      // Outer orange flame
-      targetCtx.save();
-      targetCtx.fillStyle = "rgba(249, 115, 22, 0.88)";
-      targetCtx.shadowColor = "#f97316";
-      targetCtx.shadowBlur = 18 * fireLvl;
-      targetCtx.beginPath();
-      targetCtx.moveTo(targetX - fW, groundY - 10);
-      targetCtx.quadraticCurveTo(targetX - fW * 0.6, groundY - fH * 0.65, targetX + flick, groundY - fH);
-      targetCtx.quadraticCurveTo(targetX + fW * 0.6, groundY - fH * 0.65, targetX + fW, groundY - 10);
-      targetCtx.closePath();
-      targetCtx.fill();
+    // 3 floors (top=0, mid=1, bottom=2) x 2 windows -> extinguished top-to-bottom!
+    // Progress = 1 - fireLvl in [0, 1].
+    // Floor 0 (top) clears over progress 0.00 -> 0.34
+    // Floor 1 (mid) clears over progress 0.33 -> 0.67
+    // Floor 2 (bot) clears over progress 0.66 -> 1.00
+    const prog = 1.0 - fireLvl;
+    const floorYs = [bY + 22, bY + 90, bY + 158];
+    const winXs = [bX + 22, bX + 78];
+    const wW = 36, wH = 44;
 
-      // Inner yellow core
-      targetCtx.fillStyle = "rgba(250, 204, 21, 0.92)";
-      targetCtx.beginPath();
-      targetCtx.moveTo(targetX - fW * 0.55, groundY - 10);
-      targetCtx.quadraticCurveTo(targetX - fW * 0.3, groundY - fH * 0.42, targetX - flick * 0.5, groundY - fH * 0.68);
-      targetCtx.quadraticCurveTo(targetX + fW * 0.3, groundY - fH * 0.42, targetX + fW * 0.55, groundY - 10);
-      targetCtx.closePath();
-      targetCtx.fill();
-      targetCtx.restore();
-    }
-    // Steam puffs when water hits fire!
-    if (hitting) {
-      for (let st = 0; st < 4; st++) {
-        const sy = groundY - 35 - ((animTick * 1.8 + st * 22) % 80);
-        const sx = targetX + Math.sin(animTick * 0.15 + st * 2) * 14;
-        targetCtx.fillStyle = "rgba(226, 232, 240, 0.32)";
-        targetCtx.beginPath(); targetCtx.arc(sx, sy, 8 + st * 2.5, 0, Math.PI * 2); targetCtx.fill();
+    // Determine which floor the water stream is currently hosing down (top -> bottom)
+    const activeFloor = prog < 0.34 ? 0 : (prog < 0.67 ? 1 : 2);
+    const impactX = bX + 18 + ((Math.sin(animTick * 0.14) * 0.5 + 0.5) * (bW - 36));
+    const impactY = floorYs[activeFloor] + wH * 0.55;
+
+    // Draw windows + big blazing flames per floor
+    for (let f = 0; f < 3; f++) {
+      const fStart = f / 3.0;
+      const fEnd = (f + 1) / 3.0;
+      const floorFire = Math.max(0.0, Math.min(1.0, (fEnd - prog) / (fEnd - fStart)));
+
+      for (let c = 0; c < 2; c++) {
+        const wx = winXs[c], wy = floorYs[f];
+        // Window interior glows orange when burning, dark cool slate when extinguished
+        targetCtx.fillStyle = floorFire > 0.05
+          ? `rgba(234, 88, 12, ${0.25 + 0.65 * floorFire})`
+          : "#0f172a";
+        targetCtx.fillRect(wx, wy, wW, wH);
+        targetCtx.strokeStyle = "#64748b";
+        targetCtx.lineWidth = 1.6;
+        targetCtx.strokeRect(wx, wy, wW, wH);
+
+        if (floorFire > 0.02) {
+          drawFlame(targetCtx, wx + wW / 2, wy + wH - 2, floorFire * 1.15, f * 3 + c * 1.7);
+        }
       }
     }
-    // Status HUD bar at top
-    targetCtx.fillStyle = "#e2e8f0"; targetCtx.font = "600 12px sans-serif";
-    targetCtx.fillText(`Fire Remaining: ${Math.round(fireLvl * 100)}%`, 16, 24);
-    targetCtx.fillStyle = "#38bdf8";
-    targetCtx.fillText(`Hose Power: ${Math.round(power * 100)}% (Need ${Math.round(reachThresh * 100)}%)`, 16, 44);
+    // Roof blaze while top floor is still burning
+    if (prog < 0.38) {
+      const roofScale = Math.max(0, (0.38 - prog) / 0.38);
+      drawFlame(targetCtx, bX + 38, bY - 6, roofScale * 1.25, 11);
+      drawFlame(targetCtx, bX + 94, bY - 6, roofScale * 1.35, 17);
+    }
+
+    // Water Stream Physics:
+    // - Below reachThresh: falls short on the ground in front of the building!
+    // - At/above reachThresh (including top flat of Sigmoid!): locks onto active window & gets thicker with pressure!
+    const shortMaxX = bX - 16;
+    const landX = hitting ? impactX : (nozX + 24 + (power / Math.max(reachThresh, 0.01)) * (shortMaxX - nozX - 24));
+    const landY = hitting ? impactY : (groundY - 4);
+    const ctrlX = 0.5 * (nozX + 12 + landX);
+    const ctrlY = Math.min(nozY, landY) - 30 - power * 95;
+
+    targetCtx.save();
+    targetCtx.strokeStyle = hitting ? "#38bdf8" : "rgba(56, 189, 248, 0.68)";
+    targetCtx.lineWidth = 3.0 + power * 8.5; // Thicker stream = higher pressure = more Liters/sec!
+    targetCtx.shadowColor = "#38bdf8";
+    targetCtx.shadowBlur = hitting ? 16 : 4;
+    targetCtx.beginPath();
+    targetCtx.moveTo(nozX + 12, nozY - 4);
+    targetCtx.quadraticCurveTo(ctrlX, ctrlY, landX, landY);
+    targetCtx.stroke();
+    targetCtx.restore();
+
+    // Animated water droplets along stream
+    for (let k = 0; k < 12; k++) {
+      const t = ((k / 12) + (animTick * 0.055)) % 1.0;
+      const x0 = nozX + 12, y0 = nozY - 4;
+      const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ctrlX + t * t * landX;
+      const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * ctrlY + t * t * landY;
+      targetCtx.fillStyle = "#e0f2fe";
+      targetCtx.beginPath();
+      targetCtx.arc(px, py + Math.sin(k + animTick * 0.35) * 2.2, 2.0 + power * 2.2, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+
+    // Steam & splash when hitting active burning window
+    if (hitting && fireLvl > 0) {
+      for (let st = 0; st < 5; st++) {
+        const sy = landY - 8 - ((animTick * 2.0 + st * 18) % 68);
+        const sx = landX + Math.sin(animTick * 0.16 + st * 2.1) * 16;
+        targetCtx.fillStyle = "rgba(226, 232, 240, 0.36)";
+        targetCtx.beginPath(); targetCtx.arc(sx, sy, 7 + st * 2.5, 0, Math.PI * 2); targetCtx.fill();
+      }
+    }
+
+    // Top-left HUD
+    targetCtx.fillStyle = "#f97316"; targetCtx.font = "700 12px sans-serif";
+    targetCtx.fillText(`Fire Remaining: ${Math.round(fireLvl * 100)}%`, 14, 24);
+    targetCtx.fillStyle = "#38bdf8"; targetCtx.font = "600 11.5px sans-serif";
+    const flowNow = hitting ? (power * 1.8).toFixed(1) : "0.0";
+    targetCtx.fillText(`Pressure: ${Math.round(power * 100)}% | Flow: ${flowNow} L/s`, 14, 42);
+    targetCtx.fillStyle = "#94a3b8"; targetCtx.font = "11px sans-serif";
+    targetCtx.fillText(`Water Delivered: ${waterHistory[idx].toFixed(0)} L (Floor ${3 - activeFloor}/3)`, 14, 59);
+
+    if (fireLvl <= 0.001) {
+      const winSec = fireWinIdx >= 0 ? s.t_sec[fireWinIdx].toFixed(0) : s.t_sec[idx].toFixed(0);
+      drawCongratsOverlay(
+        targetCtx, W, H,
+        "FIRE EXTINGUISHED!",
+        "All 3 floors saved with sustained Motor Imagery!",
+        `Time: ${winSec} s  |  Total Water: ${waterHistory[idx].toFixed(0)} L`
+      );
+    }
   } else {
-    // PLANT GROWTH SCENE
+    // =========================================================================
+    // GROW A SUNFLOWER SCENE (Water = Time x Pressure -> Full Golden Sunflower!)
+    // =========================================================================
     const growth = plantHistory[idx];
+    const potX = W - 108;
+
     // Terracotta pot
     targetCtx.fillStyle = "#c2410c";
     targetCtx.beginPath();
-    targetCtx.moveTo(targetX - 24, groundY - 34);
-    targetCtx.lineTo(targetX + 24, groundY - 34);
-    targetCtx.lineTo(targetX + 18, groundY);
-    targetCtx.lineTo(targetX - 18, groundY);
+    targetCtx.moveTo(potX - 28, groundY - 38);
+    targetCtx.lineTo(potX + 28, groundY - 38);
+    targetCtx.lineTo(potX + 21, groundY);
+    targetCtx.lineTo(potX - 21, groundY);
     targetCtx.closePath();
     targetCtx.fill();
     targetCtx.fillStyle = "#ea580c";
-    targetCtx.fillRect(targetX - 27, groundY - 40, 54, 8);
+    targetCtx.fillRect(potX - 31, groundY - 45, 62, 9);
 
-    // Growing green stem
-    const stemH = 14 + growth * 145;
-    const sway = Math.sin(animTick * 0.12) * 5 * growth;
-    const topX = targetX + sway;
-    const topY = groundY - 40 - stemH;
+    // Growing sunflower stalk
+    const stemH = 14 + growth * 175;
+    const sway = Math.sin(animTick * 0.10) * 5 * growth;
+    const topX = potX + sway;
+    const topY = groundY - 45 - stemH;
 
-    targetCtx.strokeStyle = "#22c55e";
-    targetCtx.lineWidth = 4 + growth * 3;
+    targetCtx.strokeStyle = "#16a34a";
+    targetCtx.lineWidth = 4.5 + growth * 4.5;
     targetCtx.lineCap = "round";
     targetCtx.beginPath();
-    targetCtx.moveTo(targetX, groundY - 40);
-    targetCtx.quadraticCurveTo(targetX + sway * 0.4, groundY - 40 - stemH * 0.5, topX, topY);
+    targetCtx.moveTo(potX, groundY - 45);
+    targetCtx.quadraticCurveTo(potX + sway * 0.4, groundY - 45 - stemH * 0.5, topX, topY);
     targetCtx.stroke();
 
-    // Leaves unfurl as growth increases
-    if (growth > 0.22) {
-      const lScale = Math.min(1, (growth - 0.22) / 0.4);
+    // Broad sunflower leaves unfurling along the stalk
+    if (growth > 0.18) {
+      const l1 = Math.min(1, (growth - 0.18) / 0.35);
+      targetCtx.fillStyle = "#22c55e";
+      targetCtx.beginPath();
+      targetCtx.ellipse(potX - 18 * l1, groundY - 45 - stemH * 0.35, 22 * l1, 10 * l1, -0.45, 0, Math.PI * 2);
+      targetCtx.fill();
+      targetCtx.beginPath();
+      targetCtx.ellipse(potX + 18 * l1, groundY - 45 - stemH * 0.52, 22 * l1, 10 * l1, 0.45, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+    if (growth > 0.48) {
+      const l2 = Math.min(1, (growth - 0.48) / 0.35);
       targetCtx.fillStyle = "#34d399";
       targetCtx.beginPath();
-      targetCtx.ellipse(targetX - 14 * lScale, groundY - 40 - stemH * 0.42, 16 * lScale, 7 * lScale, -0.45, 0, Math.PI * 2);
-      targetCtx.fill();
-      targetCtx.beginPath();
-      targetCtx.ellipse(targetX + 14 * lScale, groundY - 40 - stemH * 0.58, 16 * lScale, 7 * lScale, 0.45, 0, Math.PI * 2);
+      targetCtx.ellipse(potX - 15 * l2, groundY - 45 - stemH * 0.72, 18 * l2, 8 * l2, -0.35, 0, Math.PI * 2);
       targetCtx.fill();
     }
-    // Blooming flower at top when growth > 0.55!
-    if (growth > 0.52) {
-      const bScale = Math.min(1, (growth - 0.52) / 0.42);
-      for (let p = 0; p < 6; p++) {
-        const a = (p / 6) * Math.PI * 2 + animTick * 0.02;
-        targetCtx.fillStyle = "#f472b6";
+
+    // Golden Sunflower head (16 petals + dark seed center!)
+    if (growth > 0.35) {
+      const bScale = Math.min(1, (growth - 0.35) / 0.65);
+      const nPetals = 16;
+      for (let p = 0; p < nPetals; p++) {
+        const a = (p / nPetals) * Math.PI * 2 + animTick * 0.01;
+        const dist = 16 * bScale;
+        targetCtx.fillStyle = p % 2 === 0 ? "#facc15" : "#eab308";
         targetCtx.beginPath();
-        targetCtx.ellipse(topX + Math.cos(a) * 11 * bScale, topY + Math.sin(a) * 11 * bScale, 9 * bScale, 6 * bScale, a, 0, Math.PI * 2);
+        targetCtx.ellipse(topX + Math.cos(a) * dist, topY + Math.sin(a) * dist, 12 * bScale, 5.2 * bScale, a, 0, Math.PI * 2);
         targetCtx.fill();
       }
-      targetCtx.fillStyle = "#facc15";
-      targetCtx.beginPath(); targetCtx.arc(topX, topY, 7 * bScale, 0, Math.PI * 2); targetCtx.fill();
+      // Dark brown seed center
+      targetCtx.fillStyle = "#451a03";
+      targetCtx.beginPath(); targetCtx.arc(topX, topY, 13 * bScale, 0, Math.PI * 2); targetCtx.fill();
+      targetCtx.strokeStyle = "#78350f";
+      targetCtx.lineWidth = 1.5;
+      targetCtx.stroke();
     }
-    targetCtx.fillStyle = "#34d399"; targetCtx.font = "600 12px sans-serif";
-    targetCtx.fillText(`Plant Growth: ${Math.round(growth * 100)}%`, 16, 24);
-    targetCtx.fillStyle = "#38bdf8";
-    targetCtx.fillText(`Hose Power: ${Math.round(power * 100)}% (Need ${Math.round(reachThresh * 100)}%)`, 16, 44);
+
+    // Water Stream Physics (never overshoots past pot! Locks onto pot soil when hitting)
+    const shortMaxX = potX - 36;
+    const landX = hitting ? (potX - 6) : (nozX + 24 + (power / Math.max(reachThresh, 0.01)) * (shortMaxX - nozX - 24));
+    const landY = hitting ? (groundY - 44) : (groundY - 4);
+    const ctrlX = 0.5 * (nozX + 12 + landX);
+    const ctrlY = Math.min(nozY, landY) - 24 - power * 95;
+
+    targetCtx.save();
+    targetCtx.strokeStyle = hitting ? "#38bdf8" : "rgba(56, 189, 248, 0.68)";
+    targetCtx.lineWidth = 3.0 + power * 8.5;
+    targetCtx.shadowColor = "#38bdf8";
+    targetCtx.shadowBlur = hitting ? 15 : 4;
+    targetCtx.beginPath();
+    targetCtx.moveTo(nozX + 12, nozY - 4);
+    targetCtx.quadraticCurveTo(ctrlX, ctrlY, landX, landY);
+    targetCtx.stroke();
+    targetCtx.restore();
+
+    for (let k = 0; k < 12; k++) {
+      const t = ((k / 12) + (animTick * 0.055)) % 1.0;
+      const x0 = nozX + 12, y0 = nozY - 4;
+      const px = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ctrlX + t * t * landX;
+      const py = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * ctrlY + t * t * landY;
+      targetCtx.fillStyle = "#e0f2fe";
+      targetCtx.beginPath();
+      targetCtx.arc(px, py + Math.sin(k + animTick * 0.35) * 2.2, 2.0 + power * 2.2, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+
+    // Top-left HUD
+    targetCtx.fillStyle = "#facc15"; targetCtx.font = "700 12px sans-serif";
+    targetCtx.fillText(`Sunflower Growth: ${Math.round(growth * 100)}%`, 14, 24);
+    targetCtx.fillStyle = "#38bdf8"; targetCtx.font = "600 11.5px sans-serif";
+    const flowNow = hitting ? (power * 1.8).toFixed(1) : "0.0";
+    targetCtx.fillText(`Pressure: ${Math.round(power * 100)}% | Flow: ${flowNow} L/s`, 14, 42);
+    targetCtx.fillStyle = "#94a3b8"; targetCtx.font = "11px sans-serif";
+    targetCtx.fillText(`Water Delivered: ${waterHistory[idx].toFixed(0)} L`, 14, 59);
+
+    if (growth >= 0.999) {
+      const winSec = plantWinIdx >= 0 ? s.t_sec[plantWinIdx].toFixed(0) : s.t_sec[idx].toFixed(0);
+      drawCongratsOverlay(
+        targetCtx, W, H,
+        "SUNFLOWER IN FULL BLOOM!",
+        "You grew a full sunflower with Motor Imagery!",
+        `Time: ${winSec} s  |  Total Water: ${waterHistory[idx].toFixed(0)} L`
+      );
+    }
   }
 }
 
@@ -1007,15 +1177,24 @@ function renderAll() {
 function loop(ts) {
   animTick++;
   if (playing) {
-    const stepMs = 450 / parseFloat(speedSel.value);
-    if (ts - lastFrame >= stepMs) {
-      lastFrame = ts;
-      const N = getCur().s.t_sec.length;
-      idx = (idx + 1) % N;
+    // Pause automatically on game win so user sees the Congratulations screen!
+    const scMode = sceneSel.value;
+    const wonFire = scMode === "fire" && fireHistory[idx] <= 0.001;
+    const wonPlant = scMode === "plant" && plantHistory[idx] >= 0.999;
+    if (wonFire || wonPlant) {
+      playing = false;
+      playBtn.textContent = "Play";
       renderAll();
-    } else if (sceneSel.value !== "crosshair") {
-      // Smooth 60fps flame flicker & water droplet animation between 1s fNIRS steps
-      drawTarget();
+    } else {
+      const stepMs = 450 / parseFloat(speedSel.value);
+      if (ts - lastFrame >= stepMs) {
+        lastFrame = ts;
+        const N = getCur().s.t_sec.length;
+        idx = (idx + 1) % N;
+        renderAll();
+      } else if (scMode !== "crosshair") {
+        drawTarget();
+      }
     }
   }
   requestAnimationFrame(loop);
@@ -1030,7 +1209,7 @@ sigSlider.addEventListener("input", () => { recomputeDrift(); renderAll(); });
 diffSlider.addEventListener("input", () => { updateDifficultyLabel(); recomputeDrift(); renderAll(); });
 scrubber.addEventListener("input", () => { idx = parseInt(scrubber.value, 10); renderAll(); });
 playBtn.addEventListener("click", () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; });
-resetBtn.addEventListener("click", () => { idx = 0; renderAll(); });
+resetBtn.addEventListener("click", () => { idx = 0; playing = true; playBtn.textContent = "Pause"; renderAll(); });
 
 updateDifficultyLabel();
 recomputeDrift();
