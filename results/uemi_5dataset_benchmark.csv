@@ -1,0 +1,23 @@
+,,pooled_auc,pooled_auc,pooled_auc,best_side_auc,best_side_auc,best_side_auc
+,,mean,std,count,mean,std,count
+dataset,method,,,,,,
+"1. fresh_motor (Healthy UE Motor, 10 pts, 68ch)",CAR+Conn -> Centroid Mahal.,0.753,0.132,10,,,0
+"1. fresh_motor (Healthy UE Motor, 10 pts, 68ch)",CAR+Conn -> NCA + Mahal.,0.755,0.121,10,,,0
+"1. fresh_motor (Healthy UE Motor, 10 pts, 68ch)",CAR+Conn -> Shrinkage LDA,0.799,0.113,10,,,0
+"1. fresh_motor (Healthy UE Motor, 10 pts, 68ch)",HRF-GLM Beta -> Shrinkage LDA,0.824,0.112,10,,,0
+"2. stroke_bci (Stroke, 15 pts, 28ch)",CAR+Conn -> Centroid Mahal.,0.708,0.134,15,0.726,0.126,15
+"2. stroke_bci (Stroke, 15 pts, 28ch)",CAR+Conn -> NCA + Mahal.,0.696,0.129,15,0.728,0.133,15
+"2. stroke_bci (Stroke, 15 pts, 28ch)",CAR+Conn -> Shrinkage LDA,0.763,0.145,15,0.785,0.131,15
+"2. stroke_bci (Stroke, 15 pts, 28ch)",HRF-GLM Beta -> Shrinkage LDA,0.742,0.146,15,0.768,0.127,15
+"3. finemi (Healthy Fine MI, 18 pts, 24ch)",CAR+Conn -> Centroid Mahal.,0.747,0.107,18,,,0
+"3. finemi (Healthy Fine MI, 18 pts, 24ch)",CAR+Conn -> NCA + Mahal.,0.746,0.114,18,,,0
+"3. finemi (Healthy Fine MI, 18 pts, 24ch)",CAR+Conn -> Shrinkage LDA,0.836,0.1,18,,,0
+"3. finemi (Healthy Fine MI, 18 pts, 24ch)",HRF-GLM Beta -> Shrinkage LDA,0.815,0.115,18,,,0
+"4. hefmi_ich (ICH/Ctrl MI, 90ch->24ROI)",CAR+Conn -> Centroid Mahal.,0.542,0.102,16,,,0
+"4. hefmi_ich (ICH/Ctrl MI, 90ch->24ROI)",CAR+Conn -> NCA + Mahal.,0.533,0.098,16,,,0
+"4. hefmi_ich (ICH/Ctrl MI, 90ch->24ROI)",CAR+Conn -> Shrinkage LDA,0.532,0.096,16,,,0
+"4. hefmi_ich (ICH/Ctrl MI, 90ch->24ROI)",HRF-GLM Beta -> Shrinkage LDA,0.604,0.102,16,,,0
+"5. mind (Healthy 2D MI, 20 pts, 49ch)",CAR+Conn -> Centroid Mahal.,0.572,0.141,20,,,0
+"5. mind (Healthy 2D MI, 20 pts, 49ch)",CAR+Conn -> NCA + Mahal.,0.575,0.146,20,,,0
+"5. mind (Healthy 2D MI, 20 pts, 49ch)",CAR+Conn -> Shrinkage LDA,0.568,0.115,20,,,0
+"5. mind (Healthy 2D MI, 20 pts, 49ch)",HRF-GLM Beta -> Shrinkage LDA,0.556,0.134,20,,,0
